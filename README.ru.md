@@ -2,7 +2,7 @@
 
 **Лёгкая панель управления переносным Raspberry Pi.**
 
-[English](README.md) · [Архитектура](docs/ARCHITECTURE.ru.md) · [Установка](docs/INSTALLATION.ru.md) · [Руководство](docs/USER-GUIDE.ru.md) · [Установщик узла](docs/NODE-INSTALL.ru.md) · [Исходный код](src/) · [Ревью и план развития](docs/PROJECT-REVIEW.ru.md)
+[English](README.md) · [Архитектура](docs/ARCHITECTURE.ru.md) · [Установка](docs/INSTALLATION.ru.md) · [Руководство](docs/USER-GUIDE.ru.md) · [Установщик узла](docs/NODE-INSTALL.ru.md) · [Исходный код](src/) · [Ревью и план развития](docs/PROJECT-REVIEW.ru.md) · [ИИ-диагностика](docs/AI-DIAGNOSTICS.ru.md)
 
 > **Доступны управляемые обновления контроллера и отдельный установщик лёгкого узла.** Для чистой установки контроллера ещё нужны системные скрипты, определения контейнеров и конфигурация устройства. Область действия релиза описана в руководстве по установке.
 

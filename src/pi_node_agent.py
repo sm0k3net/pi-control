@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import base64
 import stat
 from contextlib import contextmanager
+NODE_VERSION = '1.1.6'
 ROOT=Path(os.environ.get('PI_NODE_ROOT','/opt/pi-node'));CFG=json.loads((ROOT/'config.json').read_text());sessions={};attempts=[];guard=threading.Lock()
 def command(args,timeout=6):
  try:
@@ -28,7 +29,7 @@ def status():
    x=json.loads(line);name=x['Names']
    if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',name):rows.append({'id':name,'name':name,'state':x.get('State','unknown'),'status':x.get('Status','')})
   except (ValueError,KeyError):pass
- return {'system':{'cpu_count':os.cpu_count() or 1,'hostname':socket.gethostname(),'memory_total':mem.get('MemTotal',0),'memory_available':mem.get('MemAvailable',0),'memory_used':mem.get('MemTotal',0)-mem.get('MemAvailable',0),'disk_total':disk.total,'disk_free':disk.free,'disk_used':disk.used,'temperature':temperature,'load':os.getloadavg()[0],'uptime':int(float(Path('/proc/uptime').read_text().split()[0]))},'services':rows[:150]}
+ return {'version':NODE_VERSION,'system':{'cpu_count':os.cpu_count() or 1,'hostname':socket.gethostname(),'memory_total':mem.get('MemTotal',0),'memory_available':mem.get('MemAvailable',0),'memory_used':mem.get('MemTotal',0)-mem.get('MemAvailable',0),'disk_total':disk.total,'disk_free':disk.free,'disk_used':disk.used,'temperature':temperature,'load':os.getloadavg()[0],'uptime':int(float(Path('/proc/uptime').read_text().split()[0]))},'services':rows[:150]}
 def network_status():
  def parsed(args,default):
   try:return json.loads(command(args,8))
@@ -980,7 +981,7 @@ async function load(){
   else if(current==='backups'){
    const board=text('div','','backup-board');root.append(board);await viewBackups(board);
   }else{
-   row(root,'Режим','Управляемый узел');row(root,'Порт панели',location.port||'443');
+   row(root,'Режим','Управляемый узел');row(root,'Версия агента',snapshot.version||'Не определена');row(root,'Порт панели',location.port||'443');
    row(root,'Безопасность','HTTPS · отдельная сессия');
   }
  }catch(error){
