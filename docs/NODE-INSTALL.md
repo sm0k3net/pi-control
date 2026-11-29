@@ -17,7 +17,7 @@ python3 scripts/install-node.py --check
 sudo python3 scripts/install-node.py
 ```
 
-The check is read-only; its environment may differ from the environment under `sudo`. The installer installs missing distribution packages `docker.io` and/or `openssl`, creates `/opt/pi-node` and a systemd unit, generates an independent random password and self-signed certificate, and enables the unit. Existing Docker data is not deliberately deleted. If the node directory or unit already exists, installation stops instead of overwriting it; updates and rollback are not implemented.
+The check is read-only; its environment may differ from the environment under `sudo`. The installer installs missing distribution packages `docker.io` and/or `openssl`, creates `/opt/pi-node` and a systemd unit, generates an independent random password and self-signed certificate, and enables the unit. Existing Docker data is not deliberately deleted. For an existing node, use the upgrade procedure below.
 
 On success, obtain the password **locally over a trusted channel** from root-only `/opt/pi-node/initial-password.txt`, store it securely and remove that file once safely stored. Keep the node's KDBX entry and SSH credentials independent. The agent stores a salted password hash in `config.json`; it does not yet provide password rotation in its UI.
 
@@ -40,3 +40,21 @@ On current nodes, Start and Stop apply a Docker restart policy. The Backups tab 
     sudo openssl x509 -in /opt/pi-node/cert.pem -noout -fingerprint -sha256
 
 Compare this output on the controller before completing enrollment. Manual IPv4 enrollment is available for networks where mDNS is unavailable.
+
+## Lightweight dashboard in 1.1.5
+
+Overview shows CPU load, memory, disk and uptime. Filter containers by name or state. The browser Back button follows node pages and a page can be opened directly using its URL fragment. The node limits concurrent file downloads and may be resumed with HTTP byte ranges. The home browser lists regular files and directories under `/home` and skips symbolic links and special files.
+
+The HTTPS listener shares a budget of 16 active connections across the node's addresses. There are separate limits for streaming file operations. During maintenance use the node's own panel address to verify that HTTPS, sign-in and container status work after an upgrade.
+
+### Upgrade an installed node
+
+Check out the intended release tag before running the installer:
+
+```sh
+git fetch origin --tags
+git switch --detach v1.1.5
+sudo python3 scripts/install-node.py --upgrade
+```
+
+The upgrade replaces the agent, preserves configuration, TLS and data, and restores the previous agent if it fails to start, serve the dashboard assets or protect its status API. The controller's managed ZIP updates do not update the separate agent.

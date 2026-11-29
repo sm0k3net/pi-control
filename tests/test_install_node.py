@@ -27,6 +27,24 @@ class TestInstaller(unittest.TestCase):
         data['ram_bytes'] = 1000
         self.assertTrue(installer.errors(data, False))
 
+    def test_failed_upgrade_restores_previous_agent_and_keeps_configuration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('config.json', 'cert.pem', 'key.pem', 'node.service'):
+                (root / name).write_text('unchanged')
+            agent, source = root / 'agent.py', root / 'new.py'
+            agent.write_text('release = 1')
+            source.write_text('release = 2')
+            with patch.object(installer, 'ROOT', root), patch.object(installer, 'UNIT', root / 'node.service'), \
+                 patch.object(installer, 'SOURCE', source), patch.object(installer.os, 'geteuid', return_value=0), \
+                 patch.object(installer, 'restart_node') as restart, \
+                 patch.object(installer, 'verify_node', side_effect=RuntimeError('missing asset')):
+                with self.assertRaisesRegex(RuntimeError, 'missing asset'):
+                    installer.upgrade()
+            self.assertEqual(agent.read_text(), 'release = 1')
+            self.assertEqual((root / 'config.json').read_text(), 'unchanged')
+            self.assertEqual(restart.call_count, 2)
+
     def test_provisions_distinct_secret_without_overwriting(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'node'

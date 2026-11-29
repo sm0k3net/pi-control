@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import socket
 import ssl
 import subprocess
 import sys
@@ -29,6 +30,57 @@ def load_module(path, name):
 
 
 class NodeTest(unittest.TestCase):
+    def test_stalled_tls_connection_does_not_block_node_health(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            (path/'config.json').write_text('{}')
+            with patch.dict(os.environ, {'PI_NODE_ROOT': work}):
+                agent = load_module(REPO/'src/pi_node_agent.py', 'node_tls')
+            cert, key = path/'cert.pem', path/'key.pem'
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                            '-days', '1', '-subj', '/CN=Test', '-out', str(cert), '-keyout', str(key)],
+                           capture_output=True, check=True)
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            with agent.NodeServer(('127.0.0.1', 0), tls, threading.BoundedSemaphore(2)) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    with socket.create_connection(server.server_address, timeout=3):
+                        client = http.client.HTTPSConnection(*server.server_address, timeout=3,
+                                                             context=ssl._create_unverified_context())
+                        try:
+                            client.request('GET', '/api/status')
+                            response = client.getresponse()
+                            self.assertEqual(response.status, 401)
+                            self.assertEqual(json.loads(response.read())['error'], 'Sign in required')
+                        finally:
+                            client.close()
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def test_home_browser_uses_pinned_directories_and_regular_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work)
+            (path/'config.json').write_text('{}')
+            with patch.dict(os.environ, {'PI_NODE_ROOT': work}):
+                agent = load_module(REPO/'src/pi_node_agent.py', 'node_home')
+            home = path/'home'
+            home.mkdir()
+            (home/'docs').mkdir()
+            (home/'notes.txt').write_text('sample')
+            (home/'alias').symlink_to(path, target_is_directory=True)
+            os.mkfifo(home/'pipe')
+            with patch.object(agent, 'HOME_ROOT', home):
+                self.assertEqual([row['name'] for row in agent.list_home('')['items']], ['docs', 'notes.txt'])
+                with self.assertRaises(OSError):
+                    with agent.home_entry('alias/config.json'):
+                        self.fail('Unexpected symlink traversal')
+                with self.assertRaises(ValueError):
+                    with agent.home_entry('../config.json'):
+                        self.fail('Unexpected parent traversal')
+
     def test_transfer_exceeds_old_limit_and_is_downloadable_in_ranges(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
