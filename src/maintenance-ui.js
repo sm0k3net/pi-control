@@ -1388,3 +1388,154 @@ piUiReady(() => {
     };
   }
 });
+
+piUiReady(()=>{
+  const system=document.getElementById('page-system');
+  if(!system)return;
+  const t=(ru,en)=>document.documentElement.lang==='en'?en:ru;
+  const el=(tag,text='',className='')=>{
+    const node=document.createElement(tag);node.textContent=text;if(className)node.className=className;return node;
+  };
+  const field=(label,control)=>{
+    const node=el('label',label);node.append(control);return node;
+  };
+  const endpoint='/api/platform/ai-diagnostics';
+  const post=data=>api(endpoint,{method:'POST',body:JSON.stringify(data)});
+  const panel=el('section','','panel maintenance-panel ai-health');
+  const title=el('h2',t('Объяснить состояние устройства','Explain device health'));
+  const description=el('p',t('Сначала смотрим факты. По запросу модель объяснит причины и предложит проверки.',
+    'Review the measurements, then ask a model for possible causes and next checks.'));
+  const settings=el('details','','maintenance-wizard');
+  settings.append(el('summary',t('Провайдеры и резервная модель','Providers and fallback model')));
+  const form=el('form');
+  const providers={openrouter:'OpenRouter',deepseek:'DeepSeek API',opencode:'OpenCode Zen'};
+  const preferred=el('select'),local=el('select');
+  for(const [id,name] of Object.entries(providers))preferred.add(new Option(name,id));
+  const general=el('div','','maintenance-grid');
+  general.append(field(t('Первый внешний провайдер','First cloud provider'),preferred),
+    field(t('Резервная модель Ollama','Ollama fallback model'),local));
+  form.append(general);
+  const inputs={};
+  for(const [id,name] of Object.entries(providers)){
+    const group=el('fieldset');
+    const model=el('input'),key=el('input'),clear=el('input');
+    model.maxLength=180;key.maxLength=512;key.type='password';key.autocomplete='new-password';clear.type='checkbox';
+    group.append(el('legend',name),field(t('Идентификатор модели','Model ID'),model),field('API key',key),
+      field(t('Удалить ключ из диагностики','Remove diagnostics key'),clear));
+    form.append(group);inputs[id]={model,key,clear};
+  }
+  const hint=el('p',t('Пустая модель отключает провайдера. Для OpenCode Zen выберите модель с поддержкой Chat Completions.',
+    'A blank model disables the provider. For OpenCode Zen, choose a Chat Completions model.'),'fine-print');
+  const save=el('button',t('Сохранить','Save'),'button secondary');save.type='submit';save.disabled=true;
+  const configStatus=el('p','','fine-print');configStatus.setAttribute('role','status');
+  form.append(hint,save,configStatus);settings.append(form);
+  const measurements=el('dl','','ai-health-grid');
+  const notes=el('p','','maintenance-status');notes.setAttribute('role','status');
+  const answer=el('p','','ai-health-answer');answer.hidden=true;
+  const allowCloud=el('input');allowCloud.type='checkbox';
+  const permission=field(t('Разрешить отправить эти показатели внешнему провайдеру',
+    'Allow sending these measurements to a cloud provider'),allowCloud);
+  const actions=el('div','','form-actions');
+  const sample=el('button',t('Обновить показатели','Refresh measurements'),'button secondary');
+  const start=el('button',t('Объяснить','Explain'),'button primary');
+  sample.type=start.type='button';start.disabled=true;actions.append(sample,start);
+  panel.append(title,description,measurements,permission,actions,notes,answer,settings);
+  const heading=system.querySelector('.page-intro');
+  if(heading)heading.after(panel);else system.prepend(panel);
+
+  const providerName=id=>providers[id]||({ollama:'Ollama',rules:t('Правила','Rules')})[id]||id;
+  const reasons={
+    credentials:()=>t('ключ отклонён','credentials rejected'),
+    quota:()=>t('лимит или квота','rate limit or quota'),
+    unavailable:()=>t('нет ответа','no response'),
+    resource_guard:()=>t('не хватает ресурсов или узел перегружен','low headroom or host busy'),
+    model_missing:()=>t('модель не установлена','model not installed')
+  };
+  const findings={
+    high_load:()=>t('Высокая нагрузка','High load'),low_memory:()=>t('Мало доступной памяти','Low available memory'),
+    low_disk:()=>t('Мало места на диске','Low disk space'),high_temperature:()=>t('Высокая температура','High temperature')
+  };
+  const report=({snapshot,findings:alerts})=>{
+    const f=new Intl.NumberFormat(document.documentElement.lang);
+    const values=[
+      [t('Нагрузка за минуту','One-minute load'),f.format(snapshot.load_1m)+' / '+snapshot.cores],
+      [t('Доступно памяти','Available memory'),f.format(snapshot.memory_available_mib)+' / '+f.format(snapshot.memory_total_mib)+' MiB'],
+      [t('Свободно на диске','Free disk space'),f.format(snapshot.root_free_mib)+' MiB · '+snapshot.root_used_pct+'% '+t('занято','used')],
+      [t('Температура','Temperature'),snapshot.temperature_c===null?'—':f.format(snapshot.temperature_c)+' °C'],
+      [t('Время работы','Uptime'),f.format(snapshot.uptime_h)+' '+t('ч','h')]
+    ];
+    measurements.replaceChildren(...values.map(([label,value])=>{
+      const tile=el('div');tile.append(el('dt',label),el('dd',value));return tile;
+    }));
+    const checks=alerts.map(id=>findings[id]?.()).filter(Boolean);
+    notes.textContent=checks.join(' · ')||t('По базовым порогам отклонений нет.','Baseline thresholds show no issues.');
+    answer.hidden=true;
+  };
+  async function status(){
+    const config=await api(endpoint);
+    preferred.value=config.preferred;
+    local.replaceChildren(new Option(t('Отключена','Disabled'),''),...config.local_models.map(id=>new Option(id,id)));
+    local.value=config.local_model;
+    for(const [id,controls] of Object.entries(inputs)){
+      const value=config.providers[id];controls.model.value=value.model;
+      controls.key.placeholder=value.has_key?t('Ключ сохранён','Key saved'):t('Ключ отсутствует','No key');
+      controls.key.value='';controls.clear.checked=false;
+    }
+    save.disabled=false;
+  }
+  let busy=false;
+  async function refresh(){
+    if(busy)return;
+    busy=true;start.disabled=sample.disabled=true;
+    try{report(await post({op:'snapshot'}));start.disabled=false;}
+    catch(error){notes.textContent=error.message;}
+    finally{sample.disabled=false;busy=false;}
+  }
+  let loaded=false;
+  function activate(){
+    if(loaded||!system.classList.contains('active'))return;
+    loaded=true;refresh();
+  }
+  new MutationObserver(activate).observe(system,{attributes:true,attributeFilter:['class']});
+  activate();
+  settings.addEventListener('toggle',()=>{
+    if(settings.open)status().catch(error=>{configStatus.textContent=error.message;});
+    else for(const entry of Object.values(inputs))entry.key.value='';
+  });
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    save.disabled=true;
+    try{
+      const configured={};
+      for(const [id,value] of Object.entries(inputs))configured[id]={
+        model:value.model.value.trim(),key:value.key.value.trim(),clear:value.clear.checked};
+      await post({op:'configure',providers:configured,preferred:preferred.value,local_model:local.value});
+      await status();configStatus.textContent=t('Сохранено.','Saved.');
+    }catch(error){configStatus.textContent=error.message;save.disabled=false;}
+  };
+  sample.onclick=refresh;
+  start.onclick=async()=>{
+    if(busy)return;
+    busy=true;sample.disabled=start.disabled=true;answer.hidden=true;
+    try{
+      const job=await post({op:'start',cloud:allowCloud.checked,language:document.documentElement.lang});
+      report(job);
+      const baseline=notes.textContent;
+      notes.textContent=baseline+' '+t('Выполняется запрос…','Request in progress…');
+      const deadline=Date.now()+150000;
+      let result;
+      while(Date.now()<deadline){
+        await new Promise(resolve=>setTimeout(resolve,2000));
+        result=await post({op:'poll',job:job.id});
+        if(result.state!=='running')break;
+      }
+      if(result?.state!=='complete')throw Error(t('Запрос не завершился вовремя. Показатели доступны выше.',
+        'The request did not finish in time. The metrics remain available.'));
+      const attempts=result.attempts.map(item=>providerName(item.provider)+' — '+reasons[item.reason]());
+      notes.textContent=baseline+' · '+t('Источник: ','Source: ')+providerName(result.source)+
+        (result.model?' · '+result.model:'')+(attempts.length?' · '+attempts.join(' · '):'');
+      answer.textContent=result.answer;answer.hidden=!result.answer;
+    }catch(error){notes.textContent=error.message;}
+    finally{busy=false;sample.disabled=start.disabled=false;}
+  };
+});

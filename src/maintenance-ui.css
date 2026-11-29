@@ -155,3 +155,10 @@ body { -webkit-tap-highlight-color:#25825e24; }
 .bitwarden-panel [hidden] { display:none!important; }
 .bitwarden-panel .linked-file button { margin:3px; }
 @media(max-width:650px){#login .login-access-card { border:0; box-shadow:none; border-radius:0; padding:24px; }}
+
+.ai-health-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:10px;margin:16px 0}
+.ai-health-grid>div{min-width:0;padding:11px;border:1px solid var(--border,#dbe7df);border-radius:10px}
+.ai-health-grid dt{font-size:.85rem;opacity:.83}.ai-health-grid dd{margin:4px 0 0;font-weight:700;overflow-wrap:anywhere}
+.ai-health-answer{margin:12px 0;padding:14px;border-inline-start:3px solid #33956a;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-health fieldset{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:8px;margin:10px 0;padding:10px;border:1px solid var(--border,#dbe7df);border-radius:10px}
+.ai-health fieldset input:not([type=checkbox]){display:block;width:100%}

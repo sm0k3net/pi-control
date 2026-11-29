@@ -1,8 +1,17 @@
 """HTTP endpoints and scheduled platform health sampling."""
 import hashlib
+import http.client
+import ipaddress
 import json
+import os
+import re
+import secrets
 import shutil
 import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,6 +31,233 @@ ROOT = Path(__file__).resolve().parent
 SAMPLE = Path('/run/pi-platform-cpu.json')
 
 
+# This API gathers a fixed snapshot and calls text-only completion endpoints.
+DIAGNOSTICS_PATH = '/api/platform/ai-diagnostics'
+DIAGNOSTICS_CONFIG = ROOT / 'ai-diagnostics.json'
+DIAGNOSTICS_PROVIDERS = {
+    'openrouter': 'https://openrouter.ai/api/v1/chat/completions',
+    'deepseek': 'https://api.deepseek.com/chat/completions',
+    'opencode': 'https://opencode.ai/zen/v1/chat/completions',
+}
+LOCAL_MODELS = {'qwen3:0.6b': 1536, 'qwen3:1.7b': 3072}
+DIAGNOSTICS_LOCK = threading.Lock()
+DIAGNOSTICS_JOB = {}
+
+
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, url):
+        return None
+
+
+def diagnostics_config():
+    saved = usb_backup.load(DIAGNOSTICS_CONFIG, {}) or {}
+    chat = usb_backup.load(ROOT / 'ai-providers.json', {}) or {}
+    keys = {}
+    for provider in DIAGNOSTICS_PROVIDERS:
+        entry = saved.get('providers', {}).get(provider, {})
+        # An explicitly cleared entry also disables a shared OpenRouter credential.
+        keys[provider] = entry.get('key', chat.get('openrouter', '') if provider == 'openrouter' else '')
+    return saved, keys
+
+
+def diagnostics_status():
+    config, keys = diagnostics_config()
+    return {'preferred': config.get('preferred', 'openrouter'),
+            'local_model': config.get('local_model', ''),
+            'providers': {name: {'model': config.get('providers', {}).get(name, {}).get('model', ''),
+                                  'has_key': bool(keys[name])}
+                          for name in DIAGNOSTICS_PROVIDERS},
+            'local_models': list(LOCAL_MODELS)}
+
+
+def diagnostics_save(data):
+    preferred, local_model = data.get('preferred'), data.get('local_model', '')
+    if not isinstance(preferred, str) or preferred not in DIAGNOSTICS_PROVIDERS or local_model not in ('', *LOCAL_MODELS):
+        raise ValueError('Проверьте порядок провайдеров и модель Ollama.')
+    providers = data.get('providers')
+    if not isinstance(providers, dict):
+        raise ValueError('Не указаны настройки провайдеров.')
+    saved, _ = diagnostics_config()
+    entries = saved.get('providers', {})
+    for provider in DIAGNOSTICS_PROVIDERS:
+        entry = providers.get(provider, {})
+        if not isinstance(entry, dict):
+            raise ValueError('Некорректные настройки провайдера.')
+        model, key = entry.get('model', ''), entry.get('key', '')
+        if (not isinstance(model, str) or model and not re.fullmatch(r'[a-zA-Z0-9_./:@+-]{1,180}', model)
+                or not isinstance(key, str) or key and not re.fullmatch(r'[!-~]{1,512}', key)):
+            raise ValueError('Проверьте идентификатор модели и ключ API.')
+        stored = entries.setdefault(provider, {})
+        stored['model'] = model
+        if entry.get('clear') is True:
+            stored['key'] = ''
+        elif key:
+            stored['key'] = key
+    usb_backup.save(DIAGNOSTICS_CONFIG, {'preferred': preferred, 'providers': entries, 'local_model': local_model})
+    return diagnostics_status()
+
+
+def diagnostics_snapshot():
+    memory = {}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        field, value = line.split(':', 1)
+        if field in ('MemTotal', 'MemAvailable'):
+            memory[field] = int(value.split()[0]) // 1024
+    disk = shutil.disk_usage('/')
+    cores = os.cpu_count() or 1
+    load = round(os.getloadavg()[0], 2)
+    try:
+        temp = round(int(Path('/sys/class/thermal/thermal_zone0/temp').read_text()) / 1000, 1)
+    except (OSError, ValueError):
+        temp = None
+    with Path('/proc/uptime').open() as uptime:
+        uptime_hours = round(float(uptime.read().split()[0]) / 3600, 1)
+    snapshot = {'cores': cores, 'load_1m': load, 'temperature_c': temp,
+                'memory_total_mib': memory['MemTotal'], 'memory_available_mib': memory['MemAvailable'],
+                'root_free_mib': disk.free // 1024**2, 'root_used_pct': round(100 * disk.used / disk.total),
+                'uptime_h': uptime_hours}
+    rules = []
+    if load >= cores:
+        rules.append('high_load')
+    if memory['MemAvailable'] <= max(256, memory['MemTotal'] * 0.12):
+        rules.append('low_memory')
+    if snapshot['root_used_pct'] >= 90 or disk.free < 2 * 1024**3:
+        rules.append('low_disk')
+    if temp is not None and temp >= 75:
+        rules.append('high_temperature')
+    return {'snapshot': snapshot, 'findings': rules}
+
+
+def diagnostics_http(url, payload=None, key='', timeout=10):
+    headers = {'Accept': 'application/json', 'Content-Type': 'application/json'}
+    if key:
+        headers['Authorization'] = 'Bearer ' + key
+    request = urllib.request.Request(url, data=json.dumps(payload).encode() if payload is not None else None,
+                                     headers=headers)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirects())
+    # Incremental reads check a wall-clock deadline even for responses arriving in small pieces.
+    deadline = time.monotonic() + timeout
+    with opener.open(request, timeout=timeout) as response:
+        chunks = bytearray()
+        while len(chunks) <= 128 * 1024:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Diagnostic response timed out.')
+            block = response.read1(min(8192, 128 * 1024 + 1 - len(chunks)))
+            if not block:
+                return json.loads(chunks)
+            chunks.extend(block)
+    raise ValueError('Diagnostic response exceeded the size limit.')
+
+
+def diagnostics_text(result, local=False):
+    message = result['message'] if local else result['choices'][0]['message']
+    text = message.get('content')
+    if message.get('tool_calls') or not isinstance(text, str) or not text.strip():
+        raise ValueError('No diagnostic explanation.')
+    return text.strip()[:5000]
+
+
+def diagnostics_ollama(model, messages, snapshot):
+    import extras
+    if (snapshot['memory_available_mib'] < LOCAL_MODELS[model] or snapshot['load_1m'] >= snapshot['cores']
+            or (snapshot['temperature_c'] is not None and snapshot['temperature_c'] >= 75)):
+        return None, 'resource_guard'
+    host = extras.get_ip() or '127.0.0.1'
+    address = ipaddress.IPv4Address(host)
+    if not (address.is_private or address.is_loopback):
+        return None, 'unavailable'
+    endpoint = 'http://' + str(address) + ':11434'
+    tags = diagnostics_http(endpoint + '/api/tags', timeout=4)
+    if not any(item.get('name') == model or item.get('model') == model for item in tags.get('models', [])):
+        return None, 'model_missing'
+    reply = diagnostics_http(endpoint + '/api/chat', {'model': model, 'messages': messages,
+                             'stream': False, 'keep_alive': 0, 'think': False,
+                             'options': {'num_ctx': 1024, 'num_predict': 350, 'num_thread': 2}},
+                             timeout=50)
+    return diagnostics_text(reply, local=True), 'ok'
+
+
+def diagnostics_explain(report, config, keys, cloud, language):
+    messages = [{'role': 'system', 'content': 'Explain Raspberry Pi health in ' + language +
+                 '. Use only the supplied measurements. Separate observations, possible causes, and checks. '
+                 'Give a concise plain-text answer. Do not claim a diagnosis without evidence. '
+                 'Suggest read-only checks in natural language. Do not output shell commands.'},
+                {'role': 'user', 'content': json.dumps(report, ensure_ascii=False)}]
+    attempts = []
+    preferred = config.get('preferred')
+    ordered = sorted(DIAGNOSTICS_PROVIDERS, key=lambda name: name != preferred)
+    if cloud:
+        for provider in ordered:
+            model = config.get('providers', {}).get(provider, {}).get('model')
+            key = keys.get(provider)
+            if not model or not key:
+                continue
+            try:
+                payload = {'model': model, 'messages': messages, 'stream': False, 'max_tokens': 700}
+                if provider == 'deepseek':
+                    payload['thinking'] = {'type': 'disabled'}
+                answer = diagnostics_text(diagnostics_http(DIAGNOSTICS_PROVIDERS[provider], payload, key))
+                return {'source': provider, 'model': model, 'answer': answer, 'attempts': attempts}
+            except urllib.error.HTTPError as error:
+                attempts.append({'provider': provider, 'reason': {401: 'credentials', 402: 'quota',
+                                 403: 'credentials', 429: 'quota'}.get(error.code, 'unavailable')})
+                error.close()
+            except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException):
+                attempts.append({'provider': provider, 'reason': 'unavailable'})
+    model = config.get('local_model')
+    if model in LOCAL_MODELS:
+        try:
+            answer, reason = diagnostics_ollama(model, messages, report['snapshot'])
+            if answer:
+                return {'source': 'ollama', 'model': model, 'answer': answer, 'attempts': attempts}
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, http.client.HTTPException):
+            reason = 'unavailable'
+        attempts.append({'provider': 'ollama', 'reason': reason})
+    return {'source': 'rules', 'model': '', 'answer': '', 'attempts': attempts}
+
+
+def diagnostics_action(owner, data):
+    op = data.get('op')
+    if op == 'configure':
+        return diagnostics_save(data)
+    if op == 'snapshot':
+        return diagnostics_snapshot()
+    with DIAGNOSTICS_LOCK:
+        if op == 'poll':
+            if (not DIAGNOSTICS_JOB or DIAGNOSTICS_JOB.get('owner') != owner or data.get('job') != DIAGNOSTICS_JOB.get('id')
+                    or time.monotonic() - DIAGNOSTICS_JOB['created'] > 600):
+                raise ValueError('Диагностический запрос истёк. Запустите его заново.')
+            return {key: value for key, value in DIAGNOSTICS_JOB.items() if key not in ('owner', 'created')}
+        if op != 'start':
+            raise ValueError('Неизвестная операция диагностики.')
+        if DIAGNOSTICS_JOB.get('state') == 'running':
+            raise ValueError('Диагностика уже выполняется. Повторите позднее.')
+        if time.monotonic() - DIAGNOSTICS_JOB.get('created', -60) < 8:
+            raise ValueError('Подождите несколько секунд перед повторным запросом.')
+        config, keys = diagnostics_config()
+        report = diagnostics_snapshot()
+        job_id = secrets.token_urlsafe(16)
+        DIAGNOSTICS_JOB.clear()
+        DIAGNOSTICS_JOB.update(id=job_id, owner=owner, created=time.monotonic(), state='running', **report)
+
+        def run():
+            result = {'state': 'error'}
+            try:
+                explained = diagnostics_explain(report, config, keys, data.get('cloud') is True,
+                                                'English' if data.get('language') == 'en' else 'Russian')
+                result = {'state': 'complete', **explained}
+            finally:
+                with DIAGNOSTICS_LOCK:
+                    DIAGNOSTICS_JOB.update(result)
+
+        threading.Thread(target=run, daemon=True, name='pi-diagnostics').start()
+        return {'id': job_id, 'state': 'running', **report}
+
+
+GET.add(DIAGNOSTICS_PATH)
+POST.add(DIAGNOSTICS_PATH)
+
+
 def get(handler):
     path = urlsplit(handler.path).path
     if path in remote_desktop.MAC_GET:
@@ -32,7 +268,8 @@ def get(handler):
     if not handler.authenticated():
         return handler.respond(401, {'error': 'Требуется вход'})
     try:
-        data = {'/api/platform/backup': usb_backup.status,
+        data = {DIAGNOSTICS_PATH: diagnostics_status,
+                '/api/platform/backup': usb_backup.status,
                 '/api/platform/events': platform_events.list_events,
                 '/api/platform/usb': usb_backup.file_roots,
                 '/api/platform/node-tools': node_features.status,
@@ -50,7 +287,9 @@ def post(handler, data):
     if not handler.authenticated():
         return handler.respond(401, {'error': 'Требуется вход'})
     try:
-        result = {'/api/platform/backup': usb_backup.action,
+        result = {DIAGNOSTICS_PATH: lambda d: diagnostics_action(
+                      hashlib.sha256(handler.headers.get('Cookie', '').encode()).digest(), d),
+                  '/api/platform/backup': usb_backup.action,
                   '/api/platform/events': platform_events.action,
                   '/api/platform/node-tools': node_features.action,
                   '/api/platform/desktop': remote_desktop.action,
