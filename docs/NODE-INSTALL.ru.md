@@ -47,7 +47,7 @@ HTTPS использует общий предел в 16 активных под
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.1.5
+git switch --detach v1.1.6
 sudo python3 scripts/install-node.py --upgrade
 ```
 
