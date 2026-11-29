@@ -28,7 +28,7 @@ def status():
    x=json.loads(line);name=x['Names']
    if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}',name):rows.append({'id':name,'name':name,'state':x.get('State','unknown'),'status':x.get('Status','')})
   except (ValueError,KeyError):pass
- return {'system':{'hostname':socket.gethostname(),'memory_total':mem.get('MemTotal',0),'memory_available':mem.get('MemAvailable',0),'memory_used':mem.get('MemTotal',0)-mem.get('MemAvailable',0),'disk_total':disk.total,'disk_free':disk.free,'disk_used':disk.used,'temperature':temperature,'load':os.getloadavg()[0],'uptime':int(float(Path('/proc/uptime').read_text().split()[0]))},'services':rows[:150]}
+ return {'system':{'cpu_count':os.cpu_count() or 1,'hostname':socket.gethostname(),'memory_total':mem.get('MemTotal',0),'memory_available':mem.get('MemAvailable',0),'memory_used':mem.get('MemTotal',0)-mem.get('MemAvailable',0),'disk_total':disk.total,'disk_free':disk.free,'disk_used':disk.used,'temperature':temperature,'load':os.getloadavg()[0],'uptime':int(float(Path('/proc/uptime').read_text().split()[0]))},'services':rows[:150]}
 def network_status():
  def parsed(args,default):
   try:return json.loads(command(args,8))
@@ -74,21 +74,44 @@ def advertise_lan(data):
   return tunnel_status()
 
 
-def home_path(relative):
- if '\x00' in relative:raise ValueError('Invalid path')
- base=Path('/home').resolve(); target=(base/relative.lstrip('/')).resolve(strict=True)
- if target!=base and base not in target.parents:raise ValueError('Path outside /home')
- return target
-def list_home(relative):
- p=home_path(relative)
- if not p.is_dir():raise ValueError('Not a directory')
- entries=[]
- for item in sorted(p.iterdir(),key=lambda x:x.name.casefold())[:1000]:
-  try:
-   if item.is_symlink():continue
-   t=item.stat();entries.append({'name':item.name,'directory':item.is_dir(),'size':t.st_size,'modified':int(t.st_mtime)})
-  except OSError:continue
- return {'path':str(p.relative_to(Path('/home'))).replace('.', '', 1) if p==Path('/home') else str(p.relative_to(Path('/home'))),'items':entries}
+HOME_ROOT = Path('/home')
+
+
+@contextmanager
+def home_entry(path, directory=False):
+    parts = path.split('/') if path else []
+    if (len(path) > 2048 or (not parts and not directory)
+            or any(not part or part in ('.', '..') or '\x00' in part for part in parts)):
+        raise ValueError('Недопустимый путь.')
+    fd = os.open(HOME_ROOT, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in (parts if directory else parts[:-1]):
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd, parts[-1] if parts else ''
+    finally:
+        os.close(fd)
+
+
+def list_home(path):
+    entries = []
+    with home_entry(path, True) as (fd, _), os.scandir(fd) as directory:
+        for item in directory:
+            try:
+                item.name.encode()
+                info = item.stat(follow_symlinks=False)
+            except (OSError, UnicodeError):
+                continue
+            folder = stat.S_ISDIR(info.st_mode)
+            if folder or stat.S_ISREG(info.st_mode):
+                entries.append({'name': item.name, 'directory': folder, 'size': info.st_size,
+                                'modified': int(info.st_mtime)})
+                if len(entries) == 1000:
+                    break
+    return {'path': path, 'items': sorted(entries, key=lambda item: (not item['directory'], item['name'].casefold()))}
+
+
 USB_BASE = ROOT / 'usb'
 USB_LOCK = threading.RLock()
 USB_TYPES = {'vfat', 'exfat', 'ntfs', 'ext2', 'ext3', 'ext4'}
@@ -517,6 +540,16 @@ BACKUP_SET = re.compile(r'backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[a-f0-9]{8
 BACKUP_RECEIVE_LOCK = threading.Lock()
 
 
+@contextmanager
+def backup_writer():
+    if not BACKUP_RECEIVE_LOCK.acquire(blocking=False):
+        raise ValueError('На узле уже выполняется операция с копией.')
+    try:
+        yield
+    finally:
+        BACKUP_RECEIVE_LOCK.release()
+
+
 def backup_folder(name, pending=False):
     if not isinstance(name,str) or not BACKUP_SET.fullmatch(name):
         raise ValueError('Имя резервной копии недопустимо.')
@@ -532,7 +565,7 @@ def backup_folder(name, pending=False):
 def backup_upload(handler, name, part, length):
     if part not in BACKUP_PARTS or not 22<=length<=FILE_LIMIT:
         raise ValueError('Недопустимый файл резервной копии.')
-    with BACKUP_RECEIVE_LOCK:
+    with backup_writer():
         folder=backup_folder(name,True)
         if backup_folder(name).exists():
             raise ValueError('Эта копия уже подтверждена.')
@@ -584,7 +617,7 @@ def verify_backup(folder, manifest):
 
 def backup_operation(path, data):
     name=data.get('set')
-    with BACKUP_RECEIVE_LOCK:
+    with backup_writer():
         folder=backup_folder(name,path in ('/api/backup-commit','/api/backup-abort'))
         if path=='/api/backup-abort':
             if folder.is_dir():
@@ -690,14 +723,13 @@ class Handler(BaseHTTPRequestHandler):
    try:return self.respond(200,list_home(parse_qs(route.query).get('path',[''])[0]))
    except (OSError,ValueError):return self.respond(400,{'error':'Недоступный каталог'})
   if route.path=='/api/file':
+   if not TRANSFER_LOCK.acquire(blocking=False):
+    return self.respond(503,{'error':'Заняты все слоты передачи.'})
    try:
-    p=home_path(parse_qs(route.query).get('path',[''])[0]);f=p.open('rb')
-    if not p.is_file():f.close();raise ValueError()
-    size=os.fstat(f.fileno()).st_size
-    self.send_response(200);self.send_header('Content-Type','application/octet-stream');self.send_header('Content-Disposition','attachment; filename="download"');self.send_header('Content-Length',str(size));self.send_header('Cache-Control','no-store');self.end_headers()
-    with f:shutil.copyfileobj(f,self.wfile,128*1024)
-    return
+    self.connection.settimeout(40)
+    return download_file(self,parse_qs(route.query).get('path',[''])[0],home_entry)
    except (OSError,ValueError):return self.respond(400,{'error':'Недоступный файл'})
+   finally:TRANSFER_LOCK.release()
   return self.respond(404,{'error':'Not found'})
  def do_POST(self):
   origin=self.headers.get('Origin','');host=self.headers.get('Host','')
@@ -733,12 +765,19 @@ class Handler(BaseHTTPRequestHandler):
    data=json.loads(self.rfile.read(length));assert isinstance(data,dict)
   except Exception:return self.respond(400,{'error':'Invalid request'})
   if self.path=='/api/login':
+   password=data.get('password')
+   if not isinstance(password,str) or not 1<=len(password)<=1024:
+    return self.respond(400,{'error':'Введите пароль узла.'})
    now=time.monotonic()
    with guard:
     attempts[:]=[x for x in attempts if now-x<60]
     if len(attempts)>=8:return self.respond(429,{'error':'Try again later'})
-    candidate=hashlib.scrypt(str(data.get('password','')).encode(),salt=bytes.fromhex(CFG['salt']),n=16384,r=8,p=1).hex()
+    candidate=hashlib.scrypt(password.encode(),salt=bytes.fromhex(CFG['salt']),n=16384,r=8,p=1).hex()
     if not hmac.compare_digest(candidate,CFG['password_hash']):attempts.append(now);return self.respond(401,{'error':'Invalid password'})
+    for expired in [key for key,expiry in sessions.items() if expiry<=now]:
+     sessions.pop(expired)
+    if len(sessions)>=64:
+     sessions.pop(next(iter(sessions)))
     token=secrets.token_urlsafe(32);sessions[token]=now+43200
    return self.respond(200,{'ok':True},extra={'Set-Cookie':'pi_session='+token+'; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200'})
   if not authorised(self):return self.respond(401,{'error':'Sign in required'})
@@ -776,9 +815,211 @@ class Handler(BaseHTTPRequestHandler):
      return self.respond(503,{'message':'Docker restart policy could not be saved'})
    return self.respond(200 if p.returncode==0 else 409,{'message':'Done' if p.returncode==0 else 'Docker action failed'})
   return self.respond(404,{'error':'Not found'})
-HTML='''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pi Control Node</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><main><header><span>● PI CONTROL / NODE</span><h1>Узел Raspberry Pi<span class="dot">.</span></h1><p>Лёгкая панель удалённого устройства</p></header><section id="login" class="login-card" aria-labelledby="login-title"><div class="login-cover"><strong>Pi Control</strong><h2>Удалённый узел</h2><p>Состояние Raspberry Pi, подключённые устройства и файлы в одной панели.</p></div><div class="login-body"><h2 id="login-title">Войти в панель</h2><form id="form"><label for="password">Пароль узла</label><div class="login-password"><input id="password" type="password" autocomplete="current-password" required><button id="toggle-password" class="secondary" type="button" aria-pressed="false">Показать</button></div><button id="login-submit">Войти</button></form><p id="error" role="alert"></p></div></section><div id="view" hidden><div class="node-bar"><strong id="node-view-name">Узел Pi</strong><span>● Подключено</span></div><nav aria-label="Разделы"><button data-tab="overview">Обзор</button><button data-tab="monitor">Мониторинг</button><button data-tab="diagnostics">Диагностика</button><button data-tab="network">Сеть</button><button data-tab="tunnels">Туннели</button><button data-tab="files">Файлы</button><button data-tab="backups">Резервные копии</button><button data-tab="settings">Настройки</button></nav><section><div class="line"><h2 id="heading">Обзор</h2><button id="refresh" class="secondary">Обновить</button></div><div id="content"></div></section><button id="logout" class="secondary">Выйти</button></div></main></body></html>'''
-CSS='''*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#f3f7f4;color:#193027;font:15px system-ui}main{max-width:1050px;margin:4vh auto;padding:20px}header span{color:#b81f49;font-size:12px;letter-spacing:.15em;font-weight:700}header .dot{font-size:inherit}h1{font-size:clamp(30px,5vw,46px);margin:12px 0}header p,section p{color:#6e8578}section{background:#fff;border:1px solid #e1ebe4;border-radius:18px;padding:24px;margin:20px 0;box-shadow:0 8px 30px #1c46300c}input,button{font:inherit;border:1px solid #d7e5db;border-radius:9px;padding:10px}input{max-width:100%}button{background:#186441;color:#fff;cursor:pointer}button.secondary,nav button{background:#fff;color:#245841}nav{display:flex;gap:7px;flex-wrap:wrap}nav button.active{background:#186441;color:#fff}.line,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.row{border-top:1px solid #edf3ee;padding:12px 0}.metrics{display:flex;gap:12px;flex-wrap:wrap}.metric{background:#f4f9f5;border-radius:10px;padding:15px;flex:1;min-width:140px}.muted{color:#6e8578;font-size:13px}.name{overflow-wrap:anywhere}.error{color:#ad2445}a{color:#186441}.diagnostic-output{margin-top:1rem}.diagnostic-output pre{overflow:auto;max-height:28rem;background:#f4f9f5;padding:1rem;border-radius:10px}.diagnostic-output button{margin:3px}body:has(#view[hidden]) main>header{display:none}body:has(#view[hidden]) main{min-height:90vh;display:grid;place-items:center}.login-card{display:grid;grid-template-columns:1fr 1fr;overflow:hidden;padding:0;width:min(100%,860px);box-shadow:0 18px 60px #243a3420}.login-cover,.login-body{padding:clamp(22px,5vw,50px)}.login-cover{background:#a62953;color:white}.login-cover strong{font-size:1.2rem}.login-cover h2{font-size:clamp(26px,4vw,44px);margin:32px 0 8px}.login-cover p{color:#fff0f5}.login-body form{display:grid;gap:12px}.login-password{display:flex;gap:5px}.login-password input{flex:1;width:0}.login-body #error{color:#9c2247}.tool-grid{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.share-board,.discover-card{margin-top:16px}.discover-card label{display:block;margin-top:10px}.share-board progress{width:min(160px,100%)}@media(max-width:620px){.login-card{grid-template-columns:1fr}.login-cover h2{margin-top:12px}}.node-bar{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2ece6;padding:12px 0;margin-bottom:12px}.node-bar strong{font-size:1.25rem}.node-bar span{background:#e5f5eb;color:#175d3e;padding:6px 10px;border-radius:20px;font-weight:600;font-size:.85rem}#view nav{gap:4px;background:#e9f2ed;border:1px solid #deebe3;border-radius:14px;padding:6px}#view nav button{padding:10px 14px;border:0;background:transparent}#view nav button.active{background:white;color:#124d34;box-shadow:0 2px 6px #214e2c1a}#view section>.line{border-bottom:1px solid #eaf0ec;margin-bottom:15px;padding-bottom:12px}#view h2{margin:0}.discover-card{background:#f4f9f6;border:1px solid #dcece2;border-radius:14px;padding:16px}.discover-card h3{margin:0}.row .name{font-weight:600}.row a{padding:8px 12px;border-radius:8px;background:#e9f4ee;text-decoration:none}@media(max-width:610px){#view nav button{flex:1 1 auto}#view section{padding:16px}.metric{min-width:120px}}.node-bar{position:sticky;top:0;background:#f3f7f4;z-index:1;border-radius:10px}.node-bar strong{overflow-wrap:anywhere}.backup-node-set{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:12px;border:1px solid #dcece2;border-radius:12px;margin-top:8px}.backup-node-set strong{width:100%;overflow-wrap:anywhere}.backup-node-set a{padding:5px 8px;background:#edf6f0;border-radius:7px}button:focus-visible,a:focus-visible{outline:3px solid #bc4a6a;outline-offset:2px}'''
-JS='''"use strict";const $=x=>document.querySelector(x);let tab='overview',dir='';const labels={overview:'Обзор',monitor:'Мониторинг',network:'Сеть',diagnostics:'Диагностика и USB',tunnels:'Туннели',files:'Файлы',backups:'Резервные копии',settings:'Настройки'};async function api(url,data){let r=await fetch(url,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json'}:{},body:data?JSON.stringify(data):undefined,credentials:'same-origin'});let x=await r.json();if(!r.ok)throw Error(x.error||x.message||'Ошибка');return x}function text(tag,value,cls){let e=document.createElement(tag);e.textContent=value;if(cls)e.className=cls;return e}function row(parent,name,value){let r=text('div','','row');r.append(text('span',name,'name'),text('span',String(value),'muted'));parent.append(r)}function metrics(root,s){let box=text('div','','metrics');for(let [a,b] of [['ОЗУ занято',(s.memory_used/1073741824).toFixed(2)+' ГиБ'],['Диск свободен',(s.disk_free/1073741824).toFixed(2)+' ГиБ'],['Нагрузка CPU',Number(s.load).toFixed(2)],['Время работы',Math.floor(s.uptime/3600)+' ч']])box.append(text('div',a+': '+b,'metric'));root.append(box)}async function load(){try{let d=await api('/api/status');$('#login').hidden=true;$('#view').hidden=false;$('#node-view-name').textContent=d.system.hostname||'Узел Pi';$('#heading').textContent=labels[tab];document.querySelectorAll('[data-tab]').forEach(e=>e.classList.toggle('active',e.dataset.tab===tab));let root=$('#content');root.replaceChildren();if(tab==='overview'||tab==='monitor'){metrics(root,d.system);if(tab==='monitor'){row(root,'ОЗУ всего',(d.system.memory_total/1073741824).toFixed(2)+' ГиБ');row(root,'Диск всего',(d.system.disk_total/1073741824).toFixed(2)+' ГиБ');row(root,'Диск занято',(d.system.disk_used/1073741824).toFixed(2)+' ГиБ');row(root,'Температура',d.system.temperature===null?'нет данных':d.system.temperature+' °C')}else{root.append(text('h3','Контейнеры'));for(let c of d.services){let r=text('div','','row');r.append(text('span',c.name+' · '+c.state,'name'));let b=text('button',c.state==='running'?'Остановить':'Запустить');b.onclick=async()=>{try{await api('/api/action',{service:c.id,action:c.state==='running'?'stop':'start'});load()}catch(e){alert(e.message)}};r.append(b);root.append(r)}if(!d.services.length)root.append(text('p','Контейнеров нет.'))}}else if(tab==='diagnostics'){diagnosticView(root)}else if(tab==='network'){let n=await api('/api/network');root.append(text('h3','Интерфейсы'));for(let i of n.interfaces)row(root,i.name+' · '+i.state,i.addresses.join(', ')||'нет адреса');root.append(text('h3','Маршруты IPv4'));for(let r of n.routes)row(root,r.dst||'default',[r.gateway,r.dev].filter(Boolean).join(' · '));row(root,'Пересылка IPv4',n.forwarding?'включена':'выключена');discoveryView(root,n.attached_networks||{})}else if(tab==='tunnels'){let t=await api('/api/tunnels');root.append(text('p','Состояние Tailscale и объявленных маршрутов. Изменение маршрутов выполняется администратором.'));row(root,'Tailscale',t.available?'доступен':'недоступен');row(root,'Приём маршрутов',t.accept_routes?'включён':'выключен');for(let r of t.advertised_routes)row(root,'Объявленный маршрут',r);if(!t.advertised_routes.length)root.append(text('p','Объявленных маршрутов нет.'));lanRoutes(root,t)}else if(tab==='files'){shareBrowser(root)}else if(tab==='backups'){await viewBackups(root)}else if(tab==='settings'){root.append(text('p','Облегчённая панель работает с отдельным паролем и HTTPS-сертификатом. Доступны прямые подключения по локальной сети и Tailscale.'));row(root,'Режим','Управляемый узел');row(root,'Порт панели',location.port||'443');row(root,'Безопасность','HTTPS · отдельная сессия');root.append(text('p','Пароль и сетевые параметры панели в этом разделе пока изменить нельзя.','muted'))}}catch(e){if(/Sign in/.test(e.message)){$('#login').hidden=false;$('#view').hidden=true}else{$('#content').replaceChildren(text('p',e.message,'error'))}}}document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;load()});$('#form').onsubmit=async e=>{e.preventDefault();try{await api('/api/login',{password:$('#password').value});$('#password').value='';$('#error').textContent='';load()}catch(e){$('#error').textContent=e.message}};$('#refresh').onclick=load;$('#logout').onclick=async()=>{await api('/api/logout',{});location.reload()};load();
+HTML='''<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pi Control Node</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head><body><main><header class="masthead"><span>● PI CONTROL / NODE</span><h1>Узел Raspberry Pi<span class="dot">.</span></h1><p>Лёгкая панель удалённого устройства</p></header><section id="login" class="login-card" aria-labelledby="login-title"><div class="login-cover"><strong>Pi Control</strong><h2>Удалённый узел</h2><p>Состояние Raspberry Pi, подключённые устройства и файлы в одной панели.</p></div><div class="login-body"><h2 id="login-title">Войти в панель</h2><form id="form"><label for="password">Пароль узла</label><div class="login-password"><input id="password" type="password" autocomplete="current-password" required><button id="toggle-password" class="secondary" type="button" aria-pressed="false">Показать</button></div><button id="login-submit">Войти</button></form><p id="error" role="alert"></p></div></section><div id="view" hidden><div class="node-bar"><strong id="node-view-name">Узел Pi</strong><span id="connection-status">● Подключено</span></div><nav aria-label="Разделы"><button data-tab="overview">Обзор</button><button data-tab="monitor">Мониторинг</button><button data-tab="diagnostics">Диагностика</button><button data-tab="network">Сеть</button><button data-tab="tunnels">Туннели</button><button data-tab="files">Файлы</button><button data-tab="backups">Резервные копии</button><button data-tab="settings">Настройки</button></nav><section><div class="line"><h2 id="heading">Обзор</h2><button id="refresh" class="secondary">Обновить</button></div><p id="view-status" class="muted" role="status" aria-live="polite"></p><div id="content"></div></section><button id="logout" class="secondary">Выйти</button></div></main></body></html>'''
+CSS='''*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#f3f7f4;color:#193027;font:15px system-ui}main{max-width:1050px;margin:4vh auto;padding:20px}header span{color:#b81f49;font-size:12px;letter-spacing:.15em;font-weight:700}header .dot{font-size:inherit}h1{font-size:clamp(30px,5vw,46px);margin:12px 0}header p,section p{color:#6e8578}section{background:#fff;border:1px solid #e1ebe4;border-radius:18px;padding:24px;margin:20px 0;box-shadow:0 8px 30px #1c46300c}input,button{font:inherit;border:1px solid #d7e5db;border-radius:9px;padding:10px}input{max-width:100%}button{background:#186441;color:#fff;cursor:pointer}button.secondary,nav button{background:#fff;color:#245841}nav{display:flex;gap:7px;flex-wrap:wrap}nav button.active{background:#186441;color:#fff}.line,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}.row{border-top:1px solid #edf3ee;padding:12px 0}.metrics{display:flex;gap:12px;flex-wrap:wrap}.metric{background:#f4f9f5;border-radius:10px;padding:15px;flex:1;min-width:140px}.muted{color:#6e8578;font-size:13px}.name{overflow-wrap:anywhere}.error{color:#ad2445}a{color:#186441}.diagnostic-output{margin-top:1rem}.diagnostic-output pre{overflow:auto;max-height:28rem;background:#f4f9f5;padding:1rem;border-radius:10px}.diagnostic-output button{margin:3px}body:has(#view[hidden]) main>header{display:none}body:has(#view[hidden]) main{min-height:90vh;display:grid;place-items:center}.login-card{display:grid;grid-template-columns:1fr 1fr;overflow:hidden;padding:0;width:min(100%,860px);box-shadow:0 18px 60px #243a3420}.login-cover,.login-body{padding:clamp(22px,5vw,50px)}.login-cover{background:#a62953;color:white}.login-cover strong{font-size:1.2rem}.login-cover h2{font-size:clamp(26px,4vw,44px);margin:32px 0 8px}.login-cover p{color:#fff0f5}.login-body form{display:grid;gap:12px}.login-password{display:flex;gap:5px}.login-password input{flex:1;width:0}.login-body #error{color:#9c2247}.tool-grid{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:12px 0}.share-board,.discover-card{margin-top:16px}.discover-card label{display:block;margin-top:10px}.share-board progress{width:min(160px,100%)}@media(max-width:620px){.login-card{grid-template-columns:1fr}.login-cover h2{margin-top:12px}}.node-bar{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2ece6;padding:12px 0;margin-bottom:12px}.node-bar strong{font-size:1.25rem}.node-bar span{background:#e5f5eb;color:#175d3e;padding:6px 10px;border-radius:20px;font-weight:600;font-size:.85rem}#view nav{gap:4px;background:#e9f2ed;border:1px solid #deebe3;border-radius:14px;padding:6px}#view nav button{padding:10px 14px;border:0;background:transparent}#view nav button.active{background:white;color:#124d34;box-shadow:0 2px 6px #214e2c1a}#view section>.line{border-bottom:1px solid #eaf0ec;margin-bottom:15px;padding-bottom:12px}#view h2{margin:0}.discover-card{background:#f4f9f6;border:1px solid #dcece2;border-radius:14px;padding:16px}.discover-card h3{margin:0}.row .name{font-weight:600}.row a{padding:8px 12px;border-radius:8px;background:#e9f4ee;text-decoration:none}@media(max-width:610px){#view nav button{flex:1 1 auto}#view section{padding:16px}.metric{min-width:120px}}.node-bar{position:sticky;top:0;background:#f3f7f4;z-index:1;border-radius:10px}.node-bar strong{overflow-wrap:anywhere}.backup-node-set{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:12px;border:1px solid #dcece2;border-radius:12px;margin-top:8px}.backup-node-set strong{width:100%;overflow-wrap:anywhere}.backup-node-set a{padding:5px 8px;background:#edf6f0;border-radius:7px}button:focus-visible,a:focus-visible{outline:3px solid #bc4a6a;outline-offset:2px}
+.masthead{margin:0 0 14px}.masthead p{margin:0 0 12px}.node-bar{gap:12px;padding:12px 3px}
+#view-status{margin:0 0 15px;min-height:1.2em}
+#view nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(116px,1fr))}
+#view nav button{min-height:43px;padding:8px}
+button:disabled{cursor:wait;opacity:.65}
+input:focus-visible{outline:3px solid #bc4a6a;outline-offset:2px}
+.muted,header p,section p{color:#4f6b5d}
+.metric{display:grid;align-content:start;gap:6px;min-width:0;flex:0 1 auto}
+#content>.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:22px}
+.metric strong{font-size:clamp(1.04rem,2.65vw,1.4rem);overflow-wrap:anywhere}
+.metric meter{width:100%;height:11px;accent-color:#246b52}
+.metric meter::-webkit-meter-optimum-value{background:#246b52}
+.section-tools{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.section-tools h3{margin:0}.container-list{margin-top:12px}
+.container-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(96px,auto) minmax(106px,auto)}
+.container-name{display:grid;gap:4px;overflow-wrap:anywhere}
+.service-state{justify-self:start;border-radius:999px;background:#edf0ef;padding:5px 9px;color:#485c53;font-size:.81rem}
+.service-state.is-live{background:#e3f4e9;color:#175d3e}
+.empty-state{padding:16px;border:1px dashed #c4d7cc;border-radius:10px;background:#f6faf7}
+#content input[type=search]{width:min(100%,360px)}
+@media(max-width:700px){#content>.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:440px){
+ main{margin:1vh auto;padding:12px}#view nav{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .container-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+ .container-name{grid-column:1/-1}.container-row button{justify-self:end}
+ .metric{padding:11px}
+}
+'''
+JS='''"use strict";
+const $=selector=>document.querySelector(selector);
+const navButtons=[...document.querySelectorAll('[data-tab]')];
+const formatter=new Intl.NumberFormat('ru');
+let tab='overview';
+let viewRequest;
+let serviceFilter='';
+let controlBusy=false;
+const labels={overview:'Обзор',monitor:'Мониторинг',network:'Сеть',diagnostics:'Диагностика и USB',tunnels:'Туннели',files:'Файлы',backups:'Резервные копии',settings:'Настройки'};
+
+async function api(url,data,signal){
+ const response=await fetch(url,{method:data?'POST':'GET',signal,headers:data?{'Content-Type':'application/json'}:{},
+  body:data?JSON.stringify(data):undefined,credentials:'same-origin'});
+ const payload=await response.json();
+ if(!response.ok){const error=Error(payload.error||payload.message||'Ошибка');error.status=response.status;throw error;}
+ return payload;
+}
+function text(tag,value,cls){
+ const element=document.createElement(tag);element.textContent=value;if(cls)element.className=cls;return element;
+}
+function row(parent,name,value){
+ const line=text('div','','row');line.append(text('span',name,'name'),text('span',String(value),'muted'));parent.append(line);
+}
+function gib(size){return formatter.format(Math.round(size/1073741824*100)/100)+' ГиБ';}
+function metrics(root,system){
+ const box=text('div','','metrics');
+ const duration=Math.floor(system.uptime/3600);
+ const values=[
+  ['Нагрузка CPU',formatter.format(system.load),'Среднее за минуту · '+system.cpu_count+' яд.'],
+  ['Память',gib(system.memory_used),'Всего '+gib(system.memory_total),system.memory_used/system.memory_total],
+  ['Диск',gib(system.disk_free)+' свободно','Всего '+gib(system.disk_total),system.disk_used/system.disk_total],
+  ['Время работы',duration?formatter.format(duration)+' ч':Math.floor(system.uptime/60)+' мин',
+   system.temperature===null?'Температура недоступна':formatter.format(system.temperature)+' °C'],
+ ];
+ for(const [label,value,detail,ratio] of values){
+  const tile=text('div','','metric');
+  tile.append(text('span',label,'muted'),text('strong',value),text('small',detail,'muted'));
+  if(Number.isFinite(ratio)){
+   const meter=document.createElement('meter');meter.min=0;meter.max=1;meter.value=Math.max(0,Math.min(1,ratio));
+   meter.setAttribute('aria-label',label+' · доля использования');
+   tile.append(meter);
+  }
+  box.append(tile);
+ }
+ root.append(box);
+}
+const serviceLabels={running:'Работает',exited:'Остановлен',created:'Создан',paused:'Приостановлен',restarting:'Перезапускается',dead:'Ошибка'};
+function renderServices(root,services){
+ const running=services.filter(service=>service.state==='running').length;
+ const title=text('div','','section-tools');
+ title.append(text('h3','Контейнеры'),text('span',running+' из '+services.length+' работают','service-state is-live'));
+ root.append(title);
+ if(!services.length){root.append(text('p','Контейнеры не найдены.','empty-state'));return;}
+ const filter=document.createElement('input');
+ filter.type='search';filter.placeholder='Фильтр по имени или состоянию';filter.value=serviceFilter;
+ filter.setAttribute('aria-label','Фильтр контейнеров');
+ const list=text('div','','container-list');
+ function populate(){
+  serviceFilter=filter.value;
+  const query=serviceFilter.trim().toLocaleLowerCase('ru');
+  list.replaceChildren();
+  for(const service of services){
+   const label=serviceLabels[service.state]||service.state;
+   if(![service.name,label].some(value=>value.toLocaleLowerCase('ru').includes(query)))continue;
+   const active=service.state==='running';
+   const line=text('div','','row container-row');
+   const name=text('div','','container-name');
+   name.append(text('strong',service.name),text('small',service.status||label,'muted'));
+   const action=text('button',active?'Остановить':'Запустить','secondary');
+   action.setAttribute('aria-label',action.textContent+' '+service.name);
+   action.onclick=async()=>{
+    if(controlBusy)return;
+    controlBusy=true;
+    list.querySelectorAll('button').forEach(button=>button.disabled=true);
+    action.textContent='Выполняется…';
+    try{await api('/api/action',{service:service.id,action:active?'stop':'start'});await load();}
+    catch(error){$('#view-status').textContent=error.message;populate();}
+    finally{controlBusy=false;}
+   };
+   line.append(name,text('span',label,'service-state'+(active?' is-live':'')),action);list.append(line);
+  }
+  if(!list.childElementCount)list.append(text('p','По этому фильтру ничего не найдено.','empty-state'));
+ }
+ filter.oninput=populate;populate();root.append(filter,list);
+}
+function selectTab(next){
+ tab=Object.hasOwn(labels,next)?next:'overview';
+ navButtons.forEach(button=>{
+  const selected=button.dataset.tab===tab;
+  button.classList.toggle('active',selected);
+  if(selected)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+ });
+ $('#heading').textContent=labels[tab];
+}
+async function load(){
+ viewRequest?.abort();
+ const request=new AbortController();
+ viewRequest=request;
+ const current=tab;
+ const button=$('#refresh'), feedback=$('#view-status'), root=$('#content');
+ button.disabled=true;feedback.textContent='Загружаем данные…';
+ try{
+  const signal=request.signal;
+  const [snapshot,details]=await Promise.all([api('/api/status',undefined,signal),
+   current==='network'?api('/api/network',undefined,signal):current==='tunnels'?api('/api/tunnels',undefined,signal):null]);
+  if(viewRequest!==request)return;
+  $('#login').hidden=true;$('#view').hidden=false;
+  $('#node-view-name').textContent=snapshot.system.hostname||'Узел Pi';
+  $('#connection-status').textContent='● Подключено';
+  feedback.textContent='Обновлено в '+new Date().toLocaleTimeString('ru');
+  root.replaceChildren();
+  if(current==='overview'||current==='monitor'){
+   metrics(root,snapshot.system);
+   if(current==='overview')renderServices(root,snapshot.services);
+   else{
+    row(root,'ОЗУ всего',gib(snapshot.system.memory_total));row(root,'Диск занят',gib(snapshot.system.disk_used));
+    row(root,'Температура',snapshot.system.temperature===null?'Нет данных':snapshot.system.temperature+' °C');
+   }
+  }else if(current==='diagnostics')diagnosticView(root);
+  else if(current==='network'){
+   root.append(text('h3','Интерфейсы'));
+   for(const link of details.interfaces)row(root,link.name+' · '+link.state,link.addresses.join(', ')||'Нет адреса');
+   root.append(text('h3','Маршруты IPv4'));
+   for(const route of details.routes)row(root,route.dst||'default',[route.gateway,route.dev].filter(Boolean).join(' · '));
+   row(root,'Пересылка IPv4',details.forwarding?'Включена':'Выключена');discoveryView(root,details.attached_networks||{});
+  }else if(current==='tunnels'){
+   row(root,'Tailscale',details.available?'Доступен':'Недоступен');
+   row(root,'Приём маршрутов',details.accept_routes?'Включён':'Выключен');
+   for(const route of details.advertised_routes)row(root,'Объявленный маршрут',route);
+   if(!details.advertised_routes.length)root.append(text('p','Объявленных маршрутов нет.','empty-state'));
+   lanRoutes(root,details);
+  }else if(current==='files')shareBrowser(root);
+  else if(current==='backups'){
+   const board=text('div','','backup-board');root.append(board);await viewBackups(board);
+  }else{
+   row(root,'Режим','Управляемый узел');row(root,'Порт панели',location.port||'443');
+   row(root,'Безопасность','HTTPS · отдельная сессия');
+  }
+ }catch(error){
+  if(viewRequest!==request||error.name==='AbortError')return;
+  if(error.status===401){
+   $('#view').hidden=true;$('#login').hidden=false;
+  }else{
+   $('#connection-status').textContent='● Ошибка связи';
+   feedback.textContent=error.message;
+   if($('#view').hidden)$('#error').textContent='Узел недоступен. Проверьте подключение и повторите вход.';
+  }
+ }finally{if(viewRequest===request)button.disabled=false;}
+}
+function fromHash(){selectTab(location.hash.slice(1));$('#content').replaceChildren();load();}
+navButtons.forEach(button=>button.onclick=()=>{
+ if(location.hash.slice(1)===button.dataset.tab) return;
+ location.hash=button.dataset.tab;
+});
+addEventListener('hashchange',fromHash);
+$('#form').onsubmit=async event=>{
+ event.preventDefault();
+ const button=$('#login-submit'), password=$('#password'), error=$('#error');
+ if(button.disabled)return;
+ button.disabled=true;button.textContent='Проверяем…';error.textContent='';
+ try{
+  await api('/api/login',{password:password.value});password.value='';await load();
+ }catch(problem){
+  error.textContent=problem.status===401?'Неверный пароль узла.':problem.status===429?'Слишком много попыток. Повторите через минуту.':problem.message;
+ }finally{
+  password.type='password';$('#toggle-password').setAttribute('aria-pressed','false');$('#toggle-password').textContent='Показать';
+  button.disabled=false;button.textContent='Войти';
+ }
+};
+$('#refresh').onclick=load;
+$('#logout').onclick=async()=>{
+ try{await api('/api/logout',{});location.reload();}
+ catch(error){$('#view-status').textContent=error.message;}
+};
+fromHash();
 $('#toggle-password').onclick=()=>{
  const input=$('#password'),toggle=$('#toggle-password'),visible=input.type==='password';
  input.type=visible?'text':'password';toggle.setAttribute('aria-pressed',String(visible));
@@ -1020,16 +1261,48 @@ def announce_node(port):
     return None
 
 
+class NodeServer(ThreadingHTTPServer):
+    """Limit concurrent work before TLS negotiation on a small node."""
+
+    def __init__(self, address, context, slots):
+        self.context = context
+        self.slots = slots
+        super().__init__(address, Handler)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.close_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            request.settimeout(12)
+            with self.context.wrap_socket(request, server_side=True, do_handshake_on_connect=False) as secure:
+                secure.do_handshake()
+                self.finish_request(secure, address)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            self.close_request(request)
+            self.slots.release()
+
+
 if __name__=='__main__':
  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.minimum_version=ssl.TLSVersion.TLSv1_2;ctx.load_cert_chain(str(ROOT/'cert.pem'),str(ROOT/'key.pem'))
  # Reconcile private and Tailscale addresses as interfaces move between networks.
  port=int(CFG.get('port',8484));servers={}
+ slots=threading.BoundedSemaphore(16)
  publisher=announce_node(port)
  while True:
   addresses=set(private_addresses())
   for addr in addresses-set(servers):
    try:
-    srv=ThreadingHTTPServer((addr,port),Handler);srv.socket=ctx.wrap_socket(srv.socket,server_side=True);servers[addr]=srv;threading.Thread(target=srv.serve_forever,daemon=True).start()
+    srv=NodeServer((addr,port),ctx,slots);servers[addr]=srv;threading.Thread(target=srv.serve_forever,daemon=True).start()
    except OSError:continue
   for addr in set(servers)-addresses:
    srv=servers.pop(addr);srv.shutdown();srv.server_close()

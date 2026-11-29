@@ -150,22 +150,32 @@ def restart_node():
 def verify_node():
     port = int(json.loads((ROOT / 'config.json').read_text()).get('port', PORT))
     expected = ssl.PEM_cert_to_DER_cert((ROOT / 'cert.pem').read_text())
-    for _ in range(12):
-        conn = http.client.HTTPSConnection('127.0.0.1', port, timeout=2,
-                                           context=ssl._create_unverified_context())
+    context = ssl._create_unverified_context()
+
+    def check(path, status, media_type):
+        connection = http.client.HTTPSConnection('127.0.0.1', port, timeout=2,
+                                                             context=context)
         try:
-            conn.connect()
-            if not hmac.compare_digest(conn.sock.getpeercert(binary_form=True), expected):
+            connection.connect()
+            if not hmac.compare_digest(connection.sock.getpeercert(binary_form=True), expected):
                 raise RuntimeError('Unexpected TLS certificate during the node health check.')
-            conn.request('GET', '/api/status')
-            if conn.getresponse().status == 401:
-                return
-        except OSError:
-            pass
+            connection.request('GET', path)
+            response = connection.getresponse()
+            return response.status == status and response.getheader('Content-Type', '').startswith(media_type)
         finally:
-            conn.close()
+            connection.close()
+
+    for _ in range(12):
+        try:
+            if all(check(*item) for item in (('/api/status', 401, 'application/json'),
+                                             ('/', 200, 'text/html'),
+                                             ('/app.js', 200, 'application/javascript'),
+                                             ('/style.css', 200, 'text/css'))):
+                return
+        except (OSError, http.client.HTTPException):
+            pass
         time.sleep(1)
-    raise RuntimeError('Node did not start accepting authenticated HTTPS requests.')
+    raise RuntimeError('Node did not pass the HTTPS and dashboard asset checks.')
 
 
 def upgrade():
@@ -185,7 +195,7 @@ def upgrade():
             replace_agent(path, new)
             restart_node()
             verify_node()
-        except (OSError, RuntimeError, subprocess.SubprocessError):
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             replace_agent(path, backup.read_bytes())
             restart_node()
             raise

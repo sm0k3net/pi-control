@@ -89,9 +89,11 @@ piUiReady(() => {
     finally{button.disabled=false;}
   }
   checkButton.onclick=check;
-  new IntersectionObserver(entries=>{
-    if(!checked && entries.some(entry=>entry.isIntersecting))check();
-  }).observe(panel);
+  if('IntersectionObserver' in window){
+    new IntersectionObserver(entries=>{
+      if(!checked && entries.some(entry=>entry.isIntersecting))check();
+    }).observe(panel);
+  }
 
   const wizard=element('details','','maintenance-wizard');
   wizard.innerHTML='<summary><strong>Мастер восстановления USB</strong><small>Проверка и извлечение в отдельный каталог</small></summary><form><div class="maintenance-grid"><label>Накопитель<select name="usb" required></select></label><label>Резервная копия<select name="backup" required></select></label><label>Закрытый ключ age<input name="key" type="password" autocomplete="off" required></label></div><fieldset><legend>Что восстановить</legend><label><input type="checkbox" name="home" checked> Домашний каталог</label><label><input type="checkbox" name="postgres"> SQL-дамп PostgreSQL</label><label><input type="checkbox" name="services"> Данные и конфигурации сервисов</label></fieldset><button class="button primary" type="submit">Проверить и извлечь</button></form><p data-restore-status role="status" class="maintenance-status"></p>';
@@ -102,6 +104,7 @@ piUiReady(() => {
   const backups=form.elements.backup;
 
   async function loadBackups(){
+    restoreMessage.textContent='';
     backups.replaceChildren(new Option('Проверяем накопитель…',''));
     if (!disks.value) {
       backups.replaceChildren(new Option('Сначала выберите USB',''));
@@ -113,7 +116,11 @@ piUiReady(() => {
       if(disks.value!==selected)return;
       backups.replaceChildren(...rows.map(item=>new Option(item.name,item.name)));
       if(!rows.length)backups.append(new Option('Копии не найдены',''));
-    }catch(error){restoreMessage.textContent=error.message;}
+    }catch(error){
+      if(disks.value!==selected)return;
+      backups.replaceChildren(new Option('Каталог недоступен',''));
+      restoreMessage.textContent=error.message;
+    }
   }
   disks.onchange=loadBackups;
   wizard.addEventListener('toggle',async ()=>{
@@ -127,7 +134,7 @@ piUiReady(() => {
     }catch(error){restoreMessage.textContent=error.message;}
   });
 
-  let activeControl=null, busy=false, observerBusy=false, lastJob=null;
+  let activeControl=null, busy=false, submitting=false, observerBusy=false, lastJob=null;
   async function refresh(){
     if(observerBusy||document.hidden||!settings.classList.contains('active'))return;
     observerBusy=true;
@@ -138,7 +145,7 @@ piUiReady(() => {
         const ui=data.ui_version?' · UI '+data.ui_version:'';
         panel.querySelector('[data-version]').textContent='Server '+data.server_version+ui+next;
       }
-      busy=data.job?.phase==='running';
+      busy=submitting||data.job?.phase==='running';
       undo.disabled=busy||!data.rollback;
       install.disabled=busy;
       if(data.job?.message){
@@ -146,7 +153,7 @@ piUiReady(() => {
         const path=data.job.path ? ' Каталог: '+data.job.path+' · файлов: '+data.job.files+' · пропущено: '+data.job.skipped+'.' : '';
         target.textContent=data.job.message+path;
         target.dataset.phase=data.job.phase;
-        if(lastJob!==data.job.time && data.job.phase!=='running' && activeControl===updateMessage){
+        if(!submitting && lastJob!==data.job.time && data.job.phase!=='running' && activeControl===updateMessage){
           install.hidden=true;
           candidate=null;
           activeControl=null;
@@ -159,20 +166,29 @@ piUiReady(() => {
 
   async function begin(operation, data, target){
     if(busy)return;
+    submitting=true;
+    busy=true;
+    install.disabled=true;
+    undo.disabled=true;
     activeControl=target;
     try{
       await rpc(operation,data);
       target.textContent='Операция принята.';
-      busy=true;
-      install.disabled=true;
-      undo.disabled=true;
+      submitting=false;
       refresh();
-    }catch(error){target.textContent=error.message;}
+    }catch(error){
+      submitting=false;
+      busy=false;
+      activeControl=null;
+      target.textContent=error.message;
+      refresh();
+    }
   }
   install.onclick=async()=>{
-    if(candidate?.available && await confirmAction('Установить '+candidate.tag+'?',
+    const selected=candidate;
+    if(selected?.available && await confirmAction('Установить '+selected.tag+'?',
       'Панель и USB-монитор перезапустятся. При сбое вернутся предыдущие версии сервера и интерфейса.'))
-      begin('update',{tag:candidate.tag},updateMessage);
+      begin('update',{tag:selected.tag},updateMessage);
   };
   undo.onclick=async()=>{
     if(await confirmAction('Вернуть предыдущую версию?',
@@ -1250,29 +1266,58 @@ piUiReady(() => {
     const url='/api/platform/node-backup';
     const request=op=>post(url,{op,id:select.value,set:sets.value,password:password.value,
       master:typeof vaultMaster==='string'?vaultMaster:''});
-    let timer;
+    let timer, listing=0, sending=false;
     async function read(){
       const res=await api(url);
-      if(!select.options.length)select.replaceChildren(...res.nodes.map(item=>new Option(item.name,item.id)));
-      run.disabled=!res.recipient_ready||!select.value||res.job.state==='running';
-      verify.disabled=!sets.value||res.job.state==='running';
-      message.textContent=res.job.message||(!res.recipient_ready?'Настройте публичный ключ age.':'');
+      if(!group.open)return;
+      const selected=select.value;
+      select.replaceChildren(...res.nodes.map(item=>new Option(item.name,item.id)));
+      if(res.nodes.some(item=>item.id===selected))select.value=selected;
+      else if(selected)clearCatalog();
+      const busy=sending||res.job.state==='running';
+      run.disabled=!res.recipient_ready||!select.value||busy;
+      verify.disabled=!sets.value||busy;
+      refresh.disabled=!select.value||busy;
+      message.textContent=!select.value?'Сначала подключите узел в разделе «Узлы Pi».':
+        res.job.message||(!res.recipient_ready?'Настройте публичный ключ age.':'');
+      clearTimeout(timer);
       if(group.open&&res.job.state==='running')timer=setTimeout(()=>read().catch(showError),2500);
     }
     const showError=error=>{message.textContent=error.message;};
-    group.addEventListener('toggle',()=>{clearTimeout(timer);if(group.open)read().catch(showError);});
-    select.onchange=()=>{sets.replaceChildren();verify.disabled=true;};
+    function clearCatalog(){listing++;sets.replaceChildren();verify.disabled=true;}
+    group.addEventListener('toggle',()=>{
+      clearTimeout(timer);
+      if(group.open)read().catch(showError);
+      else {password.value='';clearCatalog();}
+    });
+    select.onchange=()=>{password.value='';clearCatalog();};
     refresh.onclick=async()=>{
+      clearCatalog();
+      const revision=listing;
+      refresh.disabled=true;
+      message.textContent='Загружаем каталог…';
       try{
         const res=await request('catalog');
+        if(revision!==listing)return;
         sets.replaceChildren(...res.items.map(value=>new Option(value,value)));
         verify.disabled=!sets.value;
         message.textContent=res.items.length?'Список обновлён.':'Копий на узле пока нет.';
-      }catch(error){showError(error);}
+      }catch(error){if(revision===listing)showError(error);}
+      finally{refresh.disabled=!select.value;}
     };
     async function runJob(op){
-      try{await request(op);password.value='';await read();}
-      catch(error){showError(error);}
+      if(sending)return;
+      sending=true;
+      run.disabled=verify.disabled=refresh.disabled=true;
+      try{await request(op);}
+      catch(error){
+        sending=false;
+        await read().catch(()=>{});
+        showError(error);
+        return;
+      }
+      sending=false;
+      await read().catch(showError);
     }
     run.onclick=()=>runJob('start');verify.onclick=()=>runJob('verify');
   }

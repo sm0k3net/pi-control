@@ -2,9 +2,9 @@
 
 **A lightweight control panel for a portable Raspberry Pi workspace.**
 
-[Русская версия](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER-GUIDE.md) · [Node installer](docs/NODE-INSTALL.md) · [Source snapshot](src/)
+[Русская версия](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER-GUIDE.md) · [Node installer](docs/NODE-INSTALL.md) · [Source snapshot](src/) · [Project review](docs/PROJECT-REVIEW.md)
 
-> **Development snapshot, not a turnkey release.** This repository contains the available panel source, captured on 9 November 2026. It has not been reconciled with the running Raspberry Pi since capture. Host scripts, container definitions, service units, runtime configuration and some image assets are missing. A clean installation cannot yet reproduce the running system. Do not run this snapshot on an exposed network or use it as a production installer.
+> **Managed controller updates and a standalone node installer are available.** The controller source still depends on host-specific scripts, container definitions and runtime configuration. Use the installation guide to identify what the release covers.
 
 Pi Control is intended to make a Raspberry Pi useful as a portable companion for a phone or computer: manage selected containers, inspect device status, browse files, use a terminal, and connect additional Pi nodes. The interface is currently Russian; a complete English UI is not implemented.
 
