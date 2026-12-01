@@ -507,6 +507,12 @@ def clock_period(config):
 
 def execute(op, target, config, period=None):
     identity = config.get('identity') or uuid.uuid4().hex
+    FILES_STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock(FILES_STATE / 'media.lock', blocking=True):
+        execute_mounted(op, pick(target['uuid']), config, period, identity)
+
+
+def execute_mounted(op, target, config, period, identity):
     with mounted(target) as mount:
         directory = secure_directory(mount, BACKUP_DIR, create=op == 'prepare')
         marker = directory / '.pi-control-volume.json'

@@ -211,7 +211,7 @@ async function fmOpen(side,x){if(x.symlink)return fmMsg('Символическ�
 async function fmUp(side){let p=fm[side];if(p.kind==='remote'||p.kind==='node')p.path=p.path.split('/').slice(0,-1).join('/');else if(p.stack.length>1){p.stack.pop();p.handle=p.stack[p.stack.length-1].handle}await fmLoad(side)}
 function fmSelectedRemote(){let p=fmCurrent();if(p.kind!=='remote'||!p.selected)throw Error('Выберите элемент на панели Raspberry Pi.');if(p.selected.symlink)throw Error('Операции с символическими ссылками отключены.');return {root:p.root,path:fmPath(p.path,p.selected.name),item:p.selected}}
 async function fmOp(op,data){return api('/api/fm/'+op,{method:'POST',body:JSON.stringify(data)})}
-async function fmUploadFile(file,dest){if(dest.kind==='node'){if(file.size>1048576)throw Error('Для SSH пока доступна загрузка файлов до 1 МиБ.');let bytes=new Uint8Array(await file.arrayBuffer()),raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));let n=sshNodeCache.find(x=>x.id===dest.node);let d=await api('/api/feature/node-upload',{method:'POST',body:JSON.stringify({...sshAuth(n),path:dest.path,name:file.name,data:btoa(raw)})});fmMsg(d.message);return}if(dest.kind!=='remote')throw Error('Выберите папку Raspberry Pi как назначение.');let u=await fmOp('upload-begin',{root:dest.root,path:dest.path,name:file.name,size:file.size}),id=u.upload_id;try{let offset=0;while(offset<file.size){fmMsg('Загрузка «'+file.name+'»: '+Math.round(offset/file.size*100)+'%');let block=file.slice(offset,offset+u.chunk_size);let r=await fetch('/api/fm/chunk/'+encodeURIComponent(id),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:block});let x=await r.json();if(!r.ok)throw Error(x.error||'Ошибка загрузки');if(!Number.isInteger(x.offset)||x.offset<=offset)throw Error('Сервер не подтвердил получение блока');offset=x.offset}await fmOp('upload-end',{upload_id:id});fmMsg('Загружен: '+file.name)}catch(e){try{await fmOp('upload-cancel',{upload_id:id})}catch(_){}throw e}}
+async function fmUploadFile(file,dest,onProgress=()=>{}){if(dest.kind==='node'){if(file.size>1048576)throw Error('Для SSH пока доступна загрузка файлов до 1 МиБ.');let bytes=new Uint8Array(await file.arrayBuffer()),raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));let n=sshNodeCache.find(x=>x.id===dest.node);let d=await api('/api/feature/node-upload',{method:'POST',body:JSON.stringify({...sshAuth(n),path:dest.path,name:file.name,data:btoa(raw)})});fmMsg(d.message);return}if(dest.kind!=='remote')throw Error('Выберите папку Raspberry Pi как назначение.');let u=await fmOp('upload-begin',{root:dest.root,path:dest.path,name:file.name,size:file.size}),id=u.upload_id;try{let offset=0;while(offset<file.size){fmMsg('Загрузка «'+file.name+'»: '+Math.round(offset/file.size*100)+'%');let block=file.slice(offset,offset+u.chunk_size);let r=await fetch('/api/fm/chunk/'+encodeURIComponent(id),{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:block});let x=await r.json();if(!r.ok)throw Error(x.error||'Ошибка загрузки');if(!Number.isInteger(x.offset)||x.offset<=offset)throw Error('Сервер не подтвердил получение блока');offset=x.offset;onProgress(offset,file.size)}await fmOp('upload-end',{upload_id:id});fmMsg('Загружен: '+file.name)}catch(e){try{await fmOp('upload-cancel',{upload_id:id})}catch(_){}throw e}}
 async function fmUploadList(files,dest,side){for(const f of files){try{await fmUploadFile(f,dest)}catch(e){fmMsg(f.name+': '+e.message);break}}await fmLoad(side)}
 function fmDownloadUrl(x){return '/api/fm/download?root='+encodeURIComponent(x.root)+'&path='+encodeURIComponent(x.path)}
 function fmDownload(x){let a=document.createElement('a');a.href=fmDownloadUrl(x);a.download=x.item.name;document.body.append(a);a.click();a.remove()}
@@ -229,26 +229,58 @@ async function fmBatch(items,action,sides=[]){
  fmMsg('Готово: '+done+' из '+items.length+(failures.length?' · '+failures.slice(0,5).join(' · ')+
   (failures.length>5?' · ещё ошибок: '+(failures.length-5):''):''));
 }
+function fmProgress(title){
+ const card=document.createElement('section');card.className='fm-transfer-progress';
+ const heading=document.createElement('strong'),bar=document.createElement('progress');
+ const detail=document.createElement('span');
+ heading.textContent=title;bar.setAttribute('aria-label',title);detail.setAttribute('role','status');
+ card.append(heading,bar,detail);
+ fmEl('fm-message').after(card);
+ return {card,render(message,done,total){
+  detail.textContent=message;
+  if(total>0){bar.max=total;bar.value=Math.min(total,done);}else bar.removeAttribute('value');
+ }};
+}
+const fmDelay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+
 async function fmTransfer(copy){
  const id=copy?'fm-copy':'fm-move';
- if(!fmActions()[id])return;
+ if(fm.busy||!fmActions()[id])return;
  const src={...fmCurrent()},dst={...fmOther()};
  const side=fm.active,other=side==='left'?'right':'left',items=fmEntries();
  if(!confirm((copy?'Копировать':'Переместить')+' '+items.length+' в «'+fmDestination(dst,other)+'»?'))return;
+ document.querySelector('.fm-transfer-progress:not(.fm-media-progress)')?.remove();
+ const progress=fmProgress(copy?'Копирование':'Перемещение');
+ let index=0;
  await fmBatch(items,async item=>{
+  const label=++index+' / '+items.length+' · '+item.name;
+  const report=(done,total)=>progress.render(label+(total?' · '+fmSize(done)+' / '+fmSize(total):''),done,total);
+  report(0,0);
   if(src.kind==='remote'&&dst.kind==='remote'){
-   await fmOp('transfer',{root:src.root,path:fmPath(src.path,item.name),dest_root:dst.root,dest_path:dst.path,op:copy?'copy':'move'});
+   const {job}=await fmOp('transfer-job',{root:src.root,path:fmPath(src.path,item.name),dest_root:dst.root,dest_path:dst.path,op:copy?'copy':'move'});
+   for(;;){
+    const result=await fmOp('transfer-job',{job});
+    if(result.phase==='failed')throw Error(result.error);
+    if(result.phase==='complete')break;
+    if(result.phase==='removing')progress.render(label+' · Удаляем исходный элемент',1,1);
+    else report(result.done,result.total);
+    await fmDelay(350);
+   }
   }else if(src.kind==='local'){
-   await fmUploadFile(await item.handle.getFile(),dst);
+   await fmUploadFile(await item.handle.getFile(),dst,report);
   }else{
    try{await dst.handle.getFileHandle(item.name);throw Error('Файл назначения уже существует.');}
    catch(error){if(error.name!=='NotFoundError')throw error;}
    const reply=await fetch(fmDownloadUrl({root:src.root,path:fmPath(src.path,item.name)}),{credentials:'same-origin'});
    if(!reply.ok||!reply.body)throw Error('Не удалось скачать файл.');
    const handle=await dst.handle.getFileHandle(item.name,{create:true});
-   await reply.body.pipeTo(await handle.createWritable());
+   let received=0;
+   await reply.body.pipeThrough(new TransformStream({transform(chunk,controller){
+    received+=chunk.byteLength;report(received,item.size);controller.enqueue(chunk);
+   }})).pipeTo(await handle.createWritable());
   }
  },copy?[other]:[side,other]);
+ progress.render(fmEl('fm-message').textContent,1,1);
 }
 let fmMenu=null;
 function fmCloseMenu(focus=false){
@@ -353,9 +385,63 @@ fmEl('fm-chmod').onclick=()=>{
  if(!mode||!confirm('Установить права '+mode+' для '+items.length+' элементов?'))return;
  fmBatch(items,item=>fmOp('chmod',{root:pane.root,path:fmPath(pane.path,item.name),mode}),[side]);
 };
+function fmMediaSetup(toolbar){
+ const panel=document.createElement('details');panel.className='panel fm-media';
+ panel.innerHTML='<summary>Подготовка USB и microSD</summary><p>Подключите флешку или microSD через USB-ридер. Для загрузочного носителя скачайте <a href="https://www.raspberrypi.com/software/operating-systems/" target="_blank" rel="noopener noreferrer">образ для вашей модели Raspberry Pi</a> и сохраните его в домашней папке Pi.</p><form><label>Накопитель<select name="disk" required></select></label><label>Действие<select name="operation"><option value="format">Форматировать в ext4</option><option value="image">Записать загрузочный образ</option></select></label><label data-volume>Раздел<select name="volume"></select></label><div data-image hidden><label>Путь от домашней папки<input name="image" placeholder="images/raspios.img.xz"></label><label>SHA-256 распакованного образа (необязательно)<input name="sha256" maxlength="64"></label></div><label>Введите имя USB-диска для подтверждения<input name="confirm" required autocomplete="off"></label><div class="form-actions"><button type="submit" class="button primary">Начать</button><button type="button" class="button secondary" data-refresh>Обновить список</button></div></form><progress aria-label="Подготовка накопителя" hidden></progress><p role="status"></p>';
+ toolbar.before(panel);
+ const form=panel.querySelector('form'),fields=form.elements,status=panel.querySelector('[role=status]'),bar=panel.querySelector('progress');
+ let disks=[],timer;
+ const stages={preparing:'Проверяем накопитель и образ…',formatting:'Форматируем раздел…',writing:'Записываем образ…',verifying:'Читаем и проверяем записанный образ…',complete:'Готово. Накопитель можно извлечь после безопасного отключения.',failed:'Операция завершилась ошибкой'};
+ function refreshVolumes(){
+  const disk=disks.find(item=>item.id===fields.disk.value);
+  fields.volume.replaceChildren(...(disk?.volumes||[]).map(v=>new Option(v.path+' · '+fmSize(v.size),v.path)));
+  fields.confirm.value='';fields.confirm.placeholder=disk?.path.split('/').at(-1)||'';
+ }
+ async function load(){
+  clearTimeout(timer);
+  try{
+   const result=await fmOp('media',{op:'status'});
+   const selected=fields.disk.value,volume=fields.volume.value;
+   if(JSON.stringify(result.disks)!==JSON.stringify(disks)){
+    disks=result.disks;
+    fields.disk.replaceChildren(new Option('Выберите устройство',''),...disks.map(d=>new Option([d.path,d.model,fmSize(d.size)].filter(Boolean).join(' · '),d.id)));
+    fields.disk.value=disks.some(d=>d.id===selected)?selected:'';refreshVolumes();
+    if([...fields.volume.options].some(v=>v.value===volume))fields.volume.value=volume;
+   }
+   const job=result.job,busy=job.phase&&!['complete','failed'].includes(job.phase);
+   form.querySelector('[type=submit]').disabled=!!busy||!disks.length;
+   bar.hidden=!busy;
+   if(job.total&&busy){bar.max=job.total;bar.value=job.done;}else bar.removeAttribute('value');
+   status.textContent=job.phase?[job.disk,stages[job.phase],job.error].filter(Boolean).join(' · '):
+    (disks.length?'Запись образа стирает весь выбранный диск. Форматирование стирает выбранный раздел.':'Подходящий USB-накопитель не найден. Диски, занятые системой или смонтированные вне Pi Control, скрыты.');
+   if(busy)timer=setTimeout(load,1000);
+  }catch(error){status.textContent=error.message;form.querySelector('[type=submit]').disabled=true;}
+ }
+ fields.disk.onchange=refreshVolumes;
+ fields.operation.onchange=()=>{
+  const image=fields.operation.value==='image';
+  panel.querySelector('[data-image]').hidden=!image;panel.querySelector('[data-volume]').hidden=image;
+  fields.image.required=image;
+ };
+ panel.ontoggle=()=>{if(panel.open)load();};
+ panel.querySelector('[data-refresh]').onclick=load;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const disk=disks.find(item=>item.id===fields.disk.value),op=fields.operation.value;
+  if(!disk)return;
+  const target=op==='image'?disk.path:fields.volume.value;
+  if(!confirm('Удалить данные на '+target+' и начать операцию?'))return;
+  const button=form.querySelector('[type=submit]');button.disabled=true;
+  try{
+   await fmOp('media',{op,disk:disk.id,volume:fields.volume.value,confirm:fields.confirm.value.trim(),image:fields.image.value.trim(),sha256:fields.sha256.value.trim()});
+   fields.confirm.value='';await load();
+  }catch(error){status.textContent=error.message;button.disabled=false;}
+ };
+}
 function fmToolbarLayout(){
  const toolbar=document.querySelector('#page-files .fm-toolbar');
  if(!toolbar||fmEl('fm-count'))return;
+ fmMediaSetup(toolbar);
  const group=document.createElement('div');group.className='fm-tools-primary';
  const menu=document.createElement('details');menu.className='fm-tools-menu';
  const summary=document.createElement('summary');summary.textContent='Действия ▾';menu.append(summary);

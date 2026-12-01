@@ -1871,3 +1871,54 @@ piUiReady(()=>{
     sync(id);
   }
 });
+
+piUiReady(()=>{
+  const page=document.getElementById('page-chat');
+  if(!page)return;
+  const t=(ru,en)=>document.documentElement.lang==='en'?en:ru;
+  const get=id=>document.getElementById(id);
+  const layout=page.querySelector('.system-grid');
+  const [history,conversation]=layout.children;
+  layout.classList.add('chat-workspace');
+  history.classList.add('chat-history');
+  conversation.classList.add('chat-conversation');
+  const provider=get('chat-provider'),model=get('chat-model');
+  const settings=document.createElement('details'),summary=document.createElement('summary');
+  settings.className='chat-connection';settings.append(summary);
+  const heading=history.querySelector('.extra-gap');
+  while(heading.nextSibling)settings.append(heading.nextSibling);
+  heading.remove();
+  conversation.firstElementChild.after(settings);
+  function showConnection(){
+    summary.textContent=[t('Подключение','Connection'),provider.selectedOptions[0]?.textContent,
+      model.value.trim()].filter(Boolean).join(' · ');
+  }
+  provider.addEventListener('change',showConnection);
+  model.addEventListener('input',showConnection);
+  showConnection();
+  const messages=get('chat-messages'),send=get('chat-send'),input=get('chat-input'),status=get('chat-status');
+  messages.setAttribute('role','log');messages.setAttribute('aria-label',t('Сообщения диалога','Conversation messages'));
+  status.setAttribute('role','status');
+  const composer=document.createElement('div');composer.className='chat-composer';
+  messages.after(composer);
+  composer.append(conversation.querySelector('[for=chat-input]'),input,send,status);
+  input.addEventListener('keydown',event=>{
+    if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)&&!event.isComposing){
+      event.preventDefault();if(!send.disabled)send.click();
+    }
+  });
+  const shortcut=document.createElement('small');shortcut.textContent=t('Ctrl / ⌘ + Enter — отправить','Ctrl / ⌘ + Enter to send');
+  send.before(shortcut);
+  const empty=document.createElement('p');empty.className='chat-empty';
+  empty.textContent=t('Напишите первое сообщение или выберите диалог из списка.',
+    'Write a message or select a conversation from the list.');
+  messages.before(empty);
+  const update=()=>{
+    empty.hidden=!!messages.childElementCount;messages.hidden=!messages.childElementCount;
+    history.inert=send.disabled;
+    conversation.setAttribute('aria-busy',String(send.disabled));
+  };
+  const observer=new MutationObserver(update);
+  observer.observe(messages,{childList:true});observer.observe(send,{attributes:true,attributeFilter:['disabled']});
+  update();
+});

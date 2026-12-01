@@ -47,6 +47,15 @@
     const intro = health.querySelector('.page-intro');
     if (intro) intro.after(panel, alertSettings);
     else health.prepend(panel, alertSettings);
+    for(const view of [panel,dialog]){
+      const clear=el('button','Очистить','button secondary small-btn');
+      clear.type='button';clear.dataset.clear='';
+      view.querySelector('[data-read]').after(clear);
+      clear.onclick=()=>{if(data?.items.length&&confirm('Удалить все уведомления?'))act({op:'clear'});};
+    }
+    dialog.querySelector('.form-actions').after(el('p','','fine-print'));
+    dialog.lastElementChild.setAttribute('role','status');
+    let revision=0;
     let data, initialized = false, refreshing = false;
 
     function renderList(container, items) {
@@ -68,11 +77,14 @@
           mark.onclick = () => act({op:'read',id:item.id});
           row.append(mark);
         }
+        const remove=el('button','Удалить','button secondary small-btn');
+        remove.type='button';remove.onclick=()=>act({op:'delete',id:item.id,created:item.created});row.append(remove);
         container.append(row);
       }
     }
     function draw() {
       if (!data) return;
+      for(const view of [panel,dialog])view.querySelector('[data-clear]').disabled=!data.items.length;
       badge.hidden = data.unread === 0;
       badge.textContent = data.unread > 99 ? '99+' : data.unread;
       bell.setAttribute('aria-label','Уведомления, непрочитанных: ' + data.unread);
@@ -94,13 +106,18 @@
     async function refresh() {
       if (!active() || refreshing) return;
       refreshing = true;
-      try { data = await call('events'); draw(); }
+      const request=revision;
+      try { const result=await call('events');if(request===revision){data=result;draw();} }
       catch(error) { show(panel.querySelector('[data-error]'), error.message); }
       finally { refreshing = false; }
     }
     async function act(payload) {
-      try { data = await call('events',payload); draw(); }
-      catch(error) { show(panel.querySelector('[data-error]'),error.message); }
+      const request=++revision;
+      const feedback=dialog.open?dialog.lastElementChild:panel.querySelector('[data-error]');
+      feedback.textContent='';
+      try {const result=await call('events',payload);if(request===revision){data=result;draw();}}
+      catch(error) { show(feedback,error.message); }
+      finally{refresh();}
     }
     bell.onclick = () => { dialog.showModal(); draw(); refresh(); };
     dialog.querySelector('[data-read]').onclick = panel.querySelector('[data-read]').onclick = () => act({op:'read-all'});

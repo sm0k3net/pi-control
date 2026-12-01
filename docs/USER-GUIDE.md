@@ -65,3 +65,9 @@ Enable the quick widgets in System, Network, VPN & Tunnels or Files. Preferences
 Open **Widgets** from any page and choose an enabled tool. Passwords appears in the same list when its vault preference is on. In Wi-Fi, choose **Connect** next to a saved profile, wait for **Connected**, then **Confirm** within two minutes. If the panel address changes, reopen it at the new address and use the confirmation in Wi-Fi settings. **Find networks** shows nearby SSIDs and signal strength. Save a supported profile, then choose it from the saved list.
 
 Each Files pane shows a clickable folder path and a count beside its filter. When filtering, the count shows matches out of the folder total. The Copy and Move arrows point to the destination pane.
+
+### Preparing external Raspberry Pi storage
+
+In **Files → Prepare USB and microSD**, select an external USB drive or a microSD connected through a USB reader. The panel excludes internal SD storage and drives in system use. Unmount manually mounted volumes before they can appear in the list. Close any open files before proceeding.
+
+Choose ext4 to format a selected volume, or save a `.img` or `.img.xz` from the [Raspberry Pi OS downloads](https://www.raspberrypi.com/software/operating-systems/) under the controller's home folder and enter its relative path. Writing the image replaces the contents of the selected disk. Enter the device name shown and confirm. If supplied, SHA-256 refers to the decompressed image. Wait for the read-back verification before ejecting the disk. Configure the new system on first boot. The web workflow does not preconfigure user accounts, Wi-Fi or SSH.

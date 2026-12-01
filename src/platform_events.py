@@ -61,6 +61,13 @@ def action(data):
             if type(ident) is not int or ident < 1:
                 raise ValueError('Некорректный номер уведомления.')
             conn.execute('UPDATE events SET seen=1 WHERE id=?', (ident,))
+        elif op == 'delete':
+            ident, created = data.get('id'), data.get('created')
+            if type(ident) is not int or ident < 1 or type(created) is not int:
+                raise ValueError('Некорректное уведомление.')
+            conn.execute('DELETE FROM events WHERE id=? AND created=?', (ident, created))
+        elif op == 'clear':
+            conn.execute('DELETE FROM events')
         elif op == 'read-all':
             conn.execute('UPDATE events SET seen=1')
         elif op == 'settings':
