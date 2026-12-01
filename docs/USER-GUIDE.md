@@ -55,3 +55,9 @@ In **Пароли и секреты**, use KDBX functionality for supported entr
 ## Backups and recovery
 
 Choose an external mounted destination, optional rclone remote and schedule where supported; then run a test and independently validate restoration. The snapshot invokes missing host backup helpers and can stop services during a backup. It does not provide a verified end-to-end restore. A copy on the same SD card is not an independent backup; protect backup encryption keys separately.
+
+## File selection and quick widgets
+
+In Files, select entries with checkboxes, Ctrl/Command or Shift. Ctrl/Command+A selects visible entries in the current pane. Right-click, use the row's ellipsis, or press Shift+F10 to open its action menu. Open the destination in the other pane before copying or moving. Batch operations report per-item failures. ZIP combines the chosen entries into one archive.
+
+Enable the quick widgets in System, Network, VPN & Tunnels or Files. Preferences are saved in the current browser. System history shows CPU, temperature or disk usage for the last hour, day or week. History starts after installing the update when the monitoring timer is active.

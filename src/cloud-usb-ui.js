@@ -10,7 +10,7 @@
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.className = 'button secondary small-btn';
-  retry.textContent = 'Проверить USB';
+  retry.textContent = 'Обновить';
   retry.onclick = async () => {
     retry.disabled = true;
     try {
@@ -20,7 +20,11 @@
     } catch (error) { fmMsg(error.message); }
     finally { retry.disabled = false; }
   };
-  drives.append(driveList,retry);
+  drives.setAttribute('aria-label','USB-накопители');
+  const title = document.createElement('strong');
+  title.textContent = 'USB';
+  retry.setAttribute('aria-label','Обновить список USB-накопителей');
+  drives.append(title,driveList,retry);
   files?.querySelector('.fm-panes')?.before(drives);
   let lastDrives = '';
   function drawDrives(devices) {
@@ -28,12 +32,14 @@
     if (snapshot === lastDrives) return;
     lastDrives = snapshot;
     driveList.replaceChildren();
+    drives.classList.toggle('fm-drive-empty',!devices.length);
     for (const disk of devices) {
       const item = document.createElement(disk.ready ? 'button' : 'span');
       item.className = disk.ready ? 'button secondary small-btn' : 'fm-drive-state';
-      item.textContent = disk.name + (disk.ready ? ' ↗' : disk.error ? ' · ошибка монтирования' : ' · ожидает монтирования');
+      item.textContent = disk.name + (disk.ready ? ' ↗' : disk.error ? ' · ошибка' : ' · подключение…');
       if (disk.ready) {
         item.type = 'button';
+        item.title = 'Открыть в активной панели';
         item.onclick = () => {
           const select = $id('fm-root-'+fm.active);
           if (select.hidden && fm.active === 'right') $id('fm-remote')?.click();
@@ -46,10 +52,10 @@
       }
       driveList.append(item);
     }
-    if (!devices.length) driveList.textContent = 'USB-накопители не подключены';
+    if (!devices.length) driveList.textContent = 'Нет подключённых накопителей';
   }
   async function refreshUSBFiles() {
-    if (!files?.classList.contains('active') || usbChecking) return;
+    if ((!files?.classList.contains('active') && !drives.closest('.quick-widget[open]')) || usbChecking) return;
     usbChecking = true;
     try {
       const devices = await api('/api/platform/usb');
@@ -83,6 +89,7 @@
   }
   if (files) {
     new MutationObserver(refreshUSBFiles).observe(files,{attributes:true,attributeFilter:['class']});
+    document.addEventListener('pi:widget-open',refreshUSBFiles);
     setInterval(refreshUSBFiles,4500);
   }
 
