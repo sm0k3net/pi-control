@@ -30,7 +30,7 @@ The lighter remote node is a separate Python service, not a resource pool or an 
 | Password vault | KDBX database accessed through PyKeePass; treat the master password and database as sensitive. |
 | Service data | Docker volumes and bind mounts defined by the **missing deployed stack**; must be inventoried before backup or migration. |
 | Remote node | Separate password, certificate and session; controller checks a configured certificate fingerprint and SSH host-key fingerprint. |
-| Backups | External destination and optional rclone remote; actual helper and restore procedure are not included in the snapshot. |
+| Backups | Encrypted USB sets or paired-node storage. The maintenance worker can verify and extract backed-up files into a private recovery directory. |
 
 ## Connections
 
@@ -62,7 +62,7 @@ Chat requests and recent history are passed to Ollama locally or to Groq/OpenRou
 
 ### Telegram
 
-The monitoring thread samples approximately every 60 seconds when notifications are enabled. The source defines alerts for temperature **≥80 °C**, disk **≥85%**, available memory **<10%**, current undervoltage and expected Agent Zero/Portainer/PostgreSQL services not running. A continuing alert is limited to one successful notification per category per 30 minutes; a recovered category is cleared. Thresholds are hard-coded in this snapshot. There is **no CPU-usage threshold alert** in the inspected monitor. Delivery requires the panel, network, valid bot token and chat ID; it is not an independent monitoring system.
+The monitoring thread samples approximately every 60 seconds when notifications are enabled. The source defines alerts for temperature **≥80 °C**, disk **≥85%**, available memory **<10%**, current undervoltage and expected Agent Zero/Portainer/PostgreSQL services not running. A continuing alert is limited to one successful notification per category per 30 minutes; a recovered category is cleared. Thresholds are hard-coded in this snapshot. The separate in-panel event stream supports a configurable sustained CPU threshold. Delivery requires the panel, network, valid bot token and chat ID; it is not an independent monitoring system.
 
 ```mermaid
 flowchart LR
@@ -74,3 +74,7 @@ flowchart LR
 ## Security model and limitations
 
 An authenticated user can trigger high-impact host, file and Docker actions. Do not expose administrative services directly to the public internet without independent access controls. Validate certificates/host keys through a trusted channel, protect the KDBX and API keys, and review source, installed helper scripts and permissions before deployment. Network inventory and diagnostic scans should only target networks for which you have authorization. No independent security audit or complete restore test is included.
+
+## In-panel notifications and history
+
+The `pi-platform-monitor.timer` samples host metrics and writes to the local SQLite database. CPU, temperature and disk history uses five-minute buckets and retains up to seven days. The dashboard requests one hour, one day or one week of history. The notification bell shows local CPU, temperature, disk, Gluetun and backup events. Telegram delivery has its own settings.

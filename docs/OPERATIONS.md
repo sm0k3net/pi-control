@@ -2,7 +2,7 @@
 
 ## What this repository contains
 
-This is a source snapshot, not a backup of the live machine and not a reproducible distribution. It excludes runtime state and credentials. The snapshot cannot be verified against the live machine while server access is unavailable. Source in `src/` includes device-specific paths and assumptions and is provided for inspection and development.
+This repository contains controller and node sources, a lightweight node installer and managed controller release bundles. Runtime state and credentials are stored on the deployment. A fresh controller installation still requires the site-specific assets listed below.
 
 ## Required before a fresh installation can be supported
 
@@ -24,11 +24,11 @@ Before any update, create and verify an independent backup, record the installed
 
 The primary panel and node panel provide privileged control. Restrict access to a trusted LAN or a carefully configured tailnet. Use TLS, separate high-entropy credentials, verified certificate fingerprints and SSH host-key pinning. A subnet router may expose devices in its advertised network to authorized tailnet clients, subject to route approval and access policies; only announce networks you control or are authorized to access. Validate routes and firewall behavior from both the host and the particular Docker container. Overlapping subnets can cause traffic to reach the wrong network.
 
-The lightweight node's file page is limited to viewing and downloading from `/home`; access is subject to the privileges of its service. Main-panel SSH transfers have lower size limits. Telegram, cloud tunnels and AI providers transmit data to third-party services when enabled; review configuration and destination before use.
+The lightweight node exposes browsing and downloading from `/home` and a separate transfer folder for uploads and downloads. The controller's SSH file workflow uses separate size limits. See the [user guide](USER-GUIDE.md#files). Telegram, cloud tunnels and AI providers transmit data to third-party services when enabled; review configuration and destination before use.
 
 ## Tests included in this snapshot
 
-Only basic source syntax checks are documented in the README. There is no packaged integration test suite, dependency lockfile, security assessment, automated installer test or verified restoration drill in this snapshot.
+Run `python3 -m unittest discover -s tests`. The suite covers selected update, installer, storage and transfer behavior using fixtures and mocked host commands. A full hardware installation and restoration drill require a separate environment.
 
 ## Server maintenance and USB recovery
 

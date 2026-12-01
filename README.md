@@ -4,9 +4,11 @@
 
 [Русская версия](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER-GUIDE.md) · [Node installer](docs/NODE-INSTALL.md) · [Source snapshot](src/) · [Project review](docs/PROJECT-REVIEW.md) · [AI diagnostics](docs/AI-DIAGNOSTICS.md)
 
+**Current stable release** — [v1.1.8](https://github.com/sm0k3net/pi-control/releases/tag/v1.1.8) · [Release notes](docs/releases/v1.1.8.md)
+
 > **Managed controller updates and a standalone node installer are available.** The controller source still depends on host-specific scripts, container definitions and runtime configuration. Use the installation guide to identify what the release covers.
 
-Pi Control is intended to make a Raspberry Pi useful as a portable companion for a phone or computer: manage selected containers, inspect device status, browse files, use a terminal, and connect additional Pi nodes. The interface is currently Russian; a complete English UI is not implemented.
+Pi Control is intended to make a Raspberry Pi useful as a portable companion for a phone or computer: manage selected containers, inspect device status, browse files, use a terminal, and connect additional Pi nodes. The dashboard offers Russian and English interface options. Some messages from the host and integrations may still appear in Russian.
 
 ## Product preview
 
@@ -34,14 +36,15 @@ These are actual screenshots supplied by the project owner from an earlier versi
 
 ![Two-pane file manager](docs/images/file-manager.png)
 
-## Capabilities in this snapshot
+## Capabilities
 
-- **Overview and monitoring:** CPU/load, memory, storage, temperature and system information, depending on host support.
+- **Overview and monitoring:** CPU/load, memory, storage, temperature and system information, depending on host support. Quick history shows CPU, temperature and disk usage over the past hour, day or week.
 - **Services:** status and controls for selected Docker services and host workflows. Service actions rely on host-specific commands and Docker resources that are not included in this snapshot.
-- **Files:** a two-pane browser for selected local roots, browser-device operations, archives, sharing and Telegram integration. Cross-node streaming is available between enrolled nodes' transfer folders. SSH-node browsing has its own smaller set of operations.
+- **Files:** a two-pane browser for selected local roots, browser-device operations, archives, sharing and Telegram integration. Each pane has clickable folder paths and visible-item counts. Batch actions run on selected files or directories. Cross-node streaming is available between enrolled nodes' transfer folders. SSH-node browsing has its own smaller set of operations.
 - **Terminal:** browser terminal using the vendored xterm.js assets, with local and SSH-node functionality. It grants command execution and requires strong access control.
 - **Pi nodes:** SSH discovery and pinned host-key connections, resource checks, assisted deployment of a lightweight node panel and basic container controls. Automatic distributed workload scheduling is not implemented.
 - **Lightweight node panel:** overview, monitoring, network, Tailscale route status, read-only settings and browsing/downloading files under `/home`; Docker start/stop. This is not a full installation of the main panel.
+- **Quick widgets:** one launcher lists the tools enabled in this browser. The Wi-Fi widget lists saved profiles, discovers nearby networks and lets you confirm a switch before the two-minute rollback.
 - **Other integrated areas:** network inventory, Wi-Fi/Bluetooth, knowledge base, AI chat, KDBX vault, backup and tunnel controls. Availability depends on host tools, credentials, external services and code paths; no claim of complete or independently verified operation is made.
 
 ## Example workflows
@@ -75,7 +78,7 @@ The panel can execute commands, manage Docker and access files. Treat it as priv
 
 ## Status and roadmap
 
-This snapshot does not include a complete English UI, unrestricted streaming remote file transfer, complete remote file operations, distributed scheduling, a portable one-click installer, or a verified full restoration procedure. Remote tunnel management in the lightweight panel is status-only. Additional services and resource-aware deployment require verification on each target.
+The [project review](docs/PROJECT-REVIEW.md) records the November 2026 baseline and priorities for hardware validation, portability and recovery. The lightweight node supports advertising its LAN subnet through Tailscale. Route approval and access policy are managed in Tailscale.
 
 ## Development checks
 
@@ -83,9 +86,10 @@ This snapshot does not include a complete English UI, unrestricted streaming rem
 python3 -m compileall -q src
 node --check src/app.js
 node --check src/filemanager.js
+python3 -m unittest discover -s tests
 ```
 
-These checks only validate syntax; they do not test deployment, security, service integrations or browser behavior.
+The test suite covers selected controller and node behaviors with fixtures and mocked system calls. Hardware deployment and service integrations require separate validation.
 
 ### Interface releases
 
