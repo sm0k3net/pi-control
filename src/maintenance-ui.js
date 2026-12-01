@@ -929,6 +929,7 @@ piUiReady(() => {
   passwords.setAttribute('aria-pressed','true');
   services.setAttribute('aria-pressed','false');
   const launcher=button(t('Пароли','Passwords'),'vault-launcher');
+  launcher.id='pi-vault-launcher';
   launcher.setAttribute('aria-controls','pi-vault-widget');launcher.setAttribute('aria-expanded','false');
   const widget=make('section','','panel vault-widget');widget.id='pi-vault-widget';
   widget.setAttribute('aria-label',t('Быстрый доступ к паролям','Password quick access'));
@@ -953,10 +954,10 @@ piUiReady(() => {
     const open=!widget.hidden;
     ++generation;records=[];shownMaster=null;pane.replaceChildren();feedback.textContent='';
     widget.hidden=true;launcher.setAttribute('aria-expanded','false');
-    if(open&&focus&&!launcher.hidden)launcher.focus();
+    if(open&&focus)document.getElementById('pi-widget-launcher')?.focus();
   }
   function setEnabled(value){
-    toggle.checked=value;localStorage.setItem(key,value?'1':'0');visibility();
+    toggle.checked=value;localStorage.setItem(key,value?'1':'0');visibility();document.dispatchEvent(new Event('pi:vault-preference'));
   }
   preference.onclick=()=>setEnabled(!toggle.checked);
   window.addEventListener('storage',event=>{
@@ -1572,11 +1573,12 @@ piUiReady(()=>{
   const btn=(label,cls='button secondary')=>{
     const button=create('button',label,cls);button.type='button';return button;
   };
+  const t=(ru,en)=>document.documentElement.lang==='en'?en:ru;
   const definitions={
-    system:{name:'Система',togglePage:'system',panels:()=>[get('system-metrics'),get('quick-health-history')]},
-    wifi:{name:'Wi‑Fi',togglePage:'network',panels:()=>[get('wifi-list')?.closest('.panel')]},
-    vpn:{name:'VPN и туннели',togglePage:'tunnels',panels:()=>pagePanels('tunnels')},
-    files:{name:'Файлы',togglePage:'files',panels:()=>pagePanels('files')},
+    system:{name:t('Система','System'),togglePage:'system',panels:()=>[get('system-metrics'),get('quick-health-history')]},
+    wifi:{name:'Wi‑Fi',togglePage:'network',panels:()=>[]},
+    vpn:{name:t('VPN и туннели','VPN & Tunnels'),togglePage:'tunnels',panels:()=>pagePanels('tunnels')},
+    files:{name:t('Файлы','Files'),togglePage:'files',panels:()=>pagePanels('files')},
   };
   function pagePanels(page){
     return [...(get('page-'+page)?.children||[])].filter(node=>!node.matches('.page-intro'));
@@ -1589,19 +1591,21 @@ piUiReady(()=>{
   const dialog=create('dialog','','quick-widget');
   const header=create('header'),title=create('h2');title.id='quick-widget-title';
   dialog.setAttribute('aria-labelledby',title.id);
-  const close=btn('Закрыть');
+  const close=btn(t('Закрыть','Close'));
+  const back=btn(t('‹ Виджеты','‹ Widgets'));
+  const launch=btn(t('Виджеты','Widgets'),'quick-widget-launcher');
+  launch.id='pi-widget-launcher';launch.setAttribute('aria-haspopup','dialog');dock.append(launch);
   const body=create('div','','quick-widget-body');
-  header.append(title,close);dialog.append(header,body);app.append(dock,dialog);
+  header.append(back,title,close);dialog.append(header,body);app.append(dock,dialog);
   let current='',ported=[],timer;
 
   function restoration(){
-    if(!current)return;
     if(current==='files'&&typeof fmCloseMenu==='function')fmCloseMenu();
     for(const [node,marker] of ported)marker.replaceWith(node);
     ported=[];current='';body.replaceChildren();clearInterval(timer);
   }
   close.onclick=()=>dialog.close();
-  dialog.addEventListener('close',restoration);
+  dialog.addEventListener('close',()=>{restoration();if(!dock.hidden&&!app.classList.contains('hidden'))launch.focus();});
   new MutationObserver(()=>{
     if(app.classList.contains('hidden')&&dialog.open){dialog.close();restoration();}
   }).observe(app,{attributes:true,attributeFilter:['class']});
@@ -1671,33 +1675,186 @@ piUiReady(()=>{
     update();timer=setInterval(update,2000);
   }
   function open(id){
-    if(dialog.open)return;
+    restoration();
     const def=definitions[id];
-    const panels=def.panels().filter(Boolean);
-    if(!panels.length)return;
-    current=id;title.textContent=def.name;dialog.dataset.widget=id;
-    for(const panel of panels){
+    current=id;title.textContent=def.name;dialog.dataset.widget=id;back.hidden=false;
+    for(const panel of def.panels().filter(Boolean)){
       const marker=document.createComment('pi-widget-'+id);
       panel.before(marker);ported.push([panel,marker]);body.append(panel);
     }
-    dialog.showModal();close.focus();
+    back.focus();
     if(id==='files'&&typeof fmActivate==='function')fmActivate();
-    if(id==='wifi'&&typeof loadWifi==='function'){loadWifi();if(typeof wifiDiagnostic==='function')wifiDiagnostic();}
+    if(id==='wifi')openWifi();
     if(id==='vpn'&&typeof loadExtras==='function'){loadExtras();vpnStatus();}
     if(id==='system')refreshHistory();
     document.dispatchEvent(new Event('pi:widget-open'));
   }
-  function sync(id){
-    const value=enabled.has(id);
-    for(const checkbox of document.querySelectorAll('[data-widget-toggle="'+id+'"]'))checkbox.checked=value;
-    dock.replaceChildren();
-    for(const [key,def] of Object.entries(definitions)){
-      if(!enabled.has(key))continue;
-      const launch=btn(def.name,'quick-widget-launcher');launch.setAttribute('aria-haspopup','dialog');
-      launch.onclick=()=>open(key);dock.append(launch);
+  function openWifi(){
+    const box=create('section','','quick-wifi');
+    const controls=create('div','','quick-wifi-head');
+    const refresh=btn(t('Обновить','Refresh')),scan=btn(t('Найти сети','Find networks'));
+    const list=create('div','','quick-wifi-list'),nearby=create('div','','quick-wifi-list');
+    const message=create('p','','quick-wifi-status');message.setAttribute('role','status');
+    const savedTitle=create('h3',t('Сохранённые сети','Saved networks'));
+    controls.append(savedTitle,refresh,scan);box.append(controls,message,list,nearby);body.append(box);
+    let locked=false,loading=false;
+    const visible=()=>dialog.open&&box.isConnected;
+    const post=(path,args)=>api(path,{method:'POST',body:JSON.stringify(args)});
+    const wifi=args=>post('/api/feature/wifi',args);
+    const key='pi-wifi-switch';
+    const pending=()=>{
+      try{return JSON.parse(localStorage.getItem(key)||'null');}catch(_){return null;}
+    };
+    function forget(){localStorage.removeItem(key);clearInterval(timer);}
+    function run(action){
+      if(locked||!visible())return;
+      locked=true;box.inert=true;box.setAttribute('aria-busy','true');
+      Promise.resolve().then(action).catch(error=>{message.textContent=error.message;})
+        .finally(()=>{locked=false;box.inert=false;box.removeAttribute('aria-busy');if(visible())refresh.focus();});
     }
-    dock.hidden=!dock.childElementCount;
+    function watch(){
+      clearInterval(timer);
+      if(pending())timer=setInterval(()=>{if(visible()&&!locked)load().catch(error=>{message.textContent=error.message;});},4000);
+    }
+    async function load(){
+      if(loading)return;
+      loading=true;
+      try{
+        const result=await api('/api/wifi');
+        if(!visible())return;
+        const profiles=[...result.profiles].sort((a,b)=>Number(b.active)-Number(a.active)||(a.ssid||a.name).localeCompare(b.ssid||b.name));
+        list.replaceChildren();
+        let target=pending();
+        if(target&&target.until<=Date.now()){
+          forget();target=null;message.textContent=t('Время подтверждения истекло. Проверьте текущую сеть.','Confirmation expired. Check the current connection.');
+        }
+        if(target)message.textContent=t('Переключение на ','Switching to ')+target.name+
+          t('. Подтвердите подключение. Осталось ','. Confirm the connection. Remaining ')+Math.ceil((target.until-Date.now())/1000)+t(' с',' s');
+        if(!profiles.length)list.append(create('p',t('Сохранённых сетей нет. Нажмите «Найти сети», чтобы добавить сеть.','No saved networks. Select Find networks to add one.')));
+        for(const profile of profiles){
+          const name=profile.ssid||profile.name,row=create('div','','quick-wifi-row');
+          const info=create('div');info.append(create('strong',name),create('small',[profile.name!==name?profile.name:'',profile.active?t('Подключено','Connected'):t('Сохранена','Saved')].filter(Boolean).join(' · ')));
+          row.append(info);row.classList.toggle('connected',profile.active);
+          if(target?.uuid===profile.uuid&&profile.active){
+            const accept=btn(t('Подтвердить','Confirm'),'button primary');
+            accept.onclick=()=>run(async()=>{
+              await wifi({op:'confirm'});forget();message.textContent=t('Подключение подтверждено.','Connection confirmed.');await load();
+            });row.append(accept);
+          }else if(!profile.active){
+            const connect=btn(t('Подключить','Connect'));
+            connect.disabled=!!target;
+            connect.onclick=()=>run(async()=>{
+              if(!confirm(t('Переключиться на ','Switch to ')+name+t('? Связь с панелью может прерваться.','? The dashboard connection may be interrupted.')))return;
+              const attempt={uuid:profile.uuid,name,until:Date.now()+120000};
+              localStorage.setItem(key,JSON.stringify(attempt));watch();
+              try{await wifi({op:'connect',uuid:profile.uuid});}
+              catch(error){
+                // A dropped HTTP response can coincide with a successful network switch.
+                if(!(error instanceof TypeError))forget();
+                throw error;
+              }
+              await load();
+            });row.append(connect);
+          }
+          list.append(row);
+        }
+      }finally{loading=false;}
+    }
+    scan.onclick=()=>run(async()=>{
+      message.textContent=t('Ищем сети поблизости…','Looking for nearby networks…');
+      const result=await post('/api/feature/wifi-scan',{});
+      if(!visible())return;
+      nearby.replaceChildren(create('h3',t('Сети поблизости','Nearby networks')));
+      const seen=new Set();
+      for(const network of result.networks){
+        if(!network.ssid||seen.has(network.ssid))continue;
+        seen.add(network.ssid);
+        const row=create('div','','quick-wifi-row'),info=create('div');
+        info.append(create('strong',network.ssid),create('small',[network.signal+'%',network.security].join(' · ')));row.append(info);
+        const saved=[...list.querySelectorAll('strong')].some(el=>el.textContent===network.ssid);
+        const openNetwork=/^(?:--|open|открытая)?$/i.test(network.security||'');
+        const personal=/WPA(?:1|2)?(?:\s|$)/i.test(network.security)&&!/802\.1X|EAP/i.test(network.security);
+        if(!saved&&(openNetwork||personal)){
+          const add=btn(t('Добавить','Add'));
+          add.onclick=()=>{
+            const form=create('form','','wifi-add-form'),pass=create('input');
+            pass.type='password';pass.autocomplete='new-password';pass.required=!openNetwork;
+            pass.placeholder=t('Пароль сети','Network password');pass.setAttribute('aria-label',pass.placeholder);
+            if(!openNetwork)form.append(pass);
+            const save=btn(t('Сохранить','Save'));save.type='submit';
+            const cancel=btn(t('Отмена','Cancel'));cancel.onclick=()=>form.replaceWith(add);
+            form.append(save,cancel);add.replaceWith(form);(openNetwork?save:pass).focus();
+            form.onsubmit=event=>{
+              event.preventDefault();
+              run(async()=>{
+                await wifi({op:'add',ssid:network.ssid,name:network.ssid,password:pass.value,autoconnect:false});
+                pass.value='';form.remove();await load();message.textContent=t('Профиль сохранён. Выберите «Подключить».','Profile saved. Select Connect.');
+              });
+            };
+          };row.append(add);
+        }
+        nearby.append(row);
+      }
+      message.textContent=seen.size?(result.rescan===false?t('Показан кэш адаптера.','Showing cached scan results.'):''):t('Видимые сети не найдены.','No visible networks found.');
+    });
+    refresh.onclick=()=>run(async()=>{message.textContent='';await load();});
+    message.textContent=t('Загружаем профили…','Loading profiles…');
+    load().then(()=>{if(!pending()&&message.textContent===t('Загружаем профили…','Loading profiles…'))message.textContent='';})
+      .catch(error=>{message.textContent=error.message;});
+    watch();
   }
+  const vaultEnabled=()=>!!get('pi-vault-launcher')&&localStorage.getItem('pi-vault-widget')==='1';
+  function picker(){
+    restoration();
+    title.textContent=t('Мои виджеты','My widgets');back.hidden=true;dialog.dataset.widget='picker';
+    const rows=create('div','','widget-choices');
+    const descriptions={
+      system:t('Показатели и история измерений','Metrics and measurement history'),
+      wifi:t('Текущая сеть и переключение','Current connection and network switching'),
+      vpn:t('VPN и состояние туннелей','VPN and tunnel status'),
+      files:t('Папки, накопители и операции с файлами','Folders, drives and file actions'),
+      vault:t('Поиск и копирование учётных данных','Find and copy credentials')
+    };
+    for(const key of [...Object.keys(definitions),'vault']){
+      if(key==='vault'?!vaultEnabled():!enabled.has(key))continue;
+      const choice=btn('','widget-choice');
+      const name=definitions[key]?.name||t('Пароли и секреты','Passwords and secrets');
+      choice.append(create('strong',name),create('small',descriptions[key]));
+      choice.onclick=()=>{
+        if(key==='vault'){
+          dialog.addEventListener('close',()=>get('pi-vault-launcher').click(),{once:true});dialog.close();
+        }else open(key);
+      };
+      rows.append(choice);
+    }
+    body.replaceChildren(rows);
+    if(!dialog.open)dialog.showModal();
+    rows.querySelector('button')?.focus();
+  }
+  back.onclick=picker;
+  launch.onclick=()=>{
+    const vault=get('pi-vault-widget');
+    if(vault&&!vault.hidden)get('pi-vault-launcher').click();
+    picker();
+  };
+  function sync(id){
+    for(const checkbox of document.querySelectorAll('[data-widget-toggle="'+id+'"]'))checkbox.checked=enabled.has(id);
+    dock.hidden=!enabled.size&&!vaultEnabled();
+    if(dialog.open){
+      if(dock.hidden)dialog.close();
+      else if(dialog.dataset.widget==='picker'||(current&&!enabled.has(current)))picker();
+    }
+  }
+  document.addEventListener('pi:vault-preference',()=>sync('vault'));
+  window.addEventListener('storage',event=>{
+    for(const id of Object.keys(definitions)){
+      if(!event.key||event.key==='pi-widget-'+id){
+        if(localStorage.getItem('pi-widget-'+id)==='on')enabled.add(id);else enabled.delete(id);
+        sync(id);
+      }
+    }
+    if(event.key==='pi-vault-widget')sync('vault');
+  });
   function addToggle(id,anchor){
     if(!anchor)return;
     const label=create('label','','quick-widget-toggle');
@@ -1707,7 +1864,7 @@ piUiReady(()=>{
       try{localStorage.setItem('pi-widget-'+id,input.checked?'on':'off');}catch(_){}
       sync(id);
     };
-    label.append(input,create('span','Включить виджет: '+definitions[id].name));anchor.append(label);
+    label.append(input,create('span',t('Включить виджет: ','Enable widget: ')+definitions[id].name));anchor.append(label);
   }
   for(const [id,def] of Object.entries(definitions)){
     addToggle(id,get('page-'+def.togglePage)?.querySelector('.page-intro'));

@@ -61,3 +61,7 @@ Choose an external mounted destination, optional rclone remote and schedule wher
 In Files, select entries with checkboxes, Ctrl/Command or Shift. Ctrl/Command+A selects visible entries in the current pane. Right-click, use the row's ellipsis, or press Shift+F10 to open its action menu. Open the destination in the other pane before copying or moving. Batch operations report per-item failures. ZIP combines the chosen entries into one archive.
 
 Enable the quick widgets in System, Network, VPN & Tunnels or Files. Preferences are saved in the current browser. System history shows CPU, temperature or disk usage for the last hour, day or week. History starts after installing the update when the monitoring timer is active.
+
+Open **Widgets** from any page and choose an enabled tool. Passwords appears in the same list when its vault preference is on. In Wi-Fi, choose **Connect** next to a saved profile, wait for **Connected**, then **Confirm** within two minutes. If the panel address changes, reopen it at the new address and use the confirmation in Wi-Fi settings. **Find networks** shows nearby SSIDs and signal strength. Save a supported profile, then choose it from the saved list.
+
+Each Files pane shows a clickable folder path and a count beside its filter. When filtering, the count shows matches out of the folder total. The Copy and Move arrows point to the destination pane.

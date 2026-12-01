@@ -60,6 +60,12 @@ function fmToolbar(){
  fmCurrent().selected=entries.length===1?entries[0]:null;
  const label=entries.length===1?entries[0].name:entries.length?'Выбрано: '+entries.length:'Ничего не выбрано';
  fmEl('fm-selected').textContent=label;
+ const destination=fmDestination(fmOther(),fm.active==='left'?'right':'left');
+ const arrow=fm.active==='left'?' →':' ←';
+ const english=document.documentElement.lang==='en';
+ for(const [id,caption] of [['fm-copy',english?'Copy':'Копировать'],['fm-move',english?'Move':'Переместить']]){
+  fmEl(id).textContent=caption+arrow;fmEl(id).title=caption+' → '+destination;
+ }
  if(fmEl('fm-count'))fmEl('fm-count').textContent=label;
  if(fmEl('fm-clear-selection'))fmEl('fm-clear-selection').hidden=!entries.length;
  for(const [id,allowed] of Object.entries(fmActions()))fmEl(id).disabled=fm.busy||!allowed;
@@ -108,21 +114,47 @@ async function fmLoad(side){
   }
 }
 
+function fmBreadcrumbs(side){
+ const pane=fm[side],path=fmEl('fm-path-'+side),local=pane.kind==='local';
+ const segments=local?pane.stack.map(entry=>entry.name):
+  [fmEl('fm-root-'+side).selectedOptions[0]?.textContent||'/',...pane.path.split('/').filter(Boolean)];
+ path.className='fm-crumbs';
+ path.replaceChildren();
+ segments.forEach((name,index)=>{
+  const last=index===segments.length-1;
+  const part=document.createElement(last?'strong':'button');
+  part.textContent=name;
+  if(last)part.setAttribute('aria-current','location');
+  else{
+   part.type='button';
+   part.onclick=event=>{
+    event.stopPropagation();fm.active=side;fmEl('fm-'+(side==='left'?'right':'left')).classList.remove('active');
+    if(local){pane.stack=pane.stack.slice(0,index+1);pane.handle=pane.stack.at(-1).handle;}
+    else pane.path=segments.slice(1,index+1).join('/');
+    fmLoad(side);
+   };
+  }
+  path.append(part);
+ });
+ fmEl('fm-up-'+side).disabled=segments.length<2;
+}
 function fmRender(side){
  const p=fm[side],root=fmEl('fm-list-'+side);
  root.replaceChildren();
  fmEl('fm-'+side).classList.toggle('active',fm.active===side);
- fmEl('fm-path-'+side).textContent=p.kind==='local'?(p.stack.map(x=>x.name).join(' / ')||'Выберите папку устройства'):'/'+p.path;
  fmEl('fm-root-'+side).value=p.kind==='node'?'node:'+p.node:p.root;
  if(side==='right'){
   fmEl('fm-root-right').hidden=p.kind==='local';
   fmEl('fm-right-title').textContent=p.kind==='local'?'Это устройство':p.kind==='node'?'Удалённый Pi · просмотр':'Вторая панель Pi';
   fmEl('fm-upload-right').hidden=p.kind==='local';
  }
- const entries=fmVisible(side);
+ fmBreadcrumbs(side);
+ const entries=fmVisible(side),q=fmEl('fm-filter-'+side).value;
+ const total=fmEl('fm-total-'+side);
+ if(total)total.textContent=q?entries.length+' / '+p.items.length:String(p.items.length);
  if(!entries.length){
   const note=document.createElement('p');note.className='fm-local-note';
-  note.textContent=p.kind==='local'&&!p.handle?'Выберите папку устройства или загрузите файлы на Pi.':'Папка пуста или ничего не найдено.';
+  note.textContent=p.kind==='local'&&!p.handle?'Выберите папку устройства или загрузите файлы на Pi.':(q?'Совпадений нет. Измените фильтр.':'Папка пуста.');
   root.append(note);return;
  }
  const fragment=document.createDocumentFragment();
@@ -343,6 +375,13 @@ function fmToolbarLayout(){
  clear.className='button secondary small-btn';clear.textContent='Снять выделение';
  clear.onclick=()=>fmSelect(fm.active,null);
  const count=document.createElement('span');count.id='fm-count';count.setAttribute('aria-live','polite');
+ for(const side of ['left','right']){
+  const filter=fmEl('fm-filter-'+side);
+  const bar=document.createElement('div');bar.className='fm-filter-bar';
+  const total=document.createElement('output');total.id='fm-total-'+side;
+  total.setAttribute('aria-label',document.documentElement.lang==='en'?'Visible items':'Видимые элементы');
+  filter.before(bar);bar.append(filter,total);
+ }
  for(const [id,label] of [['fm-refresh','Обновить'],['fm-mkdir','Новая папка'],['fm-download','Скачать'],['fm-copy','Копировать →'],['fm-move','Переместить →']]){
   const button=fmEl(id);button.textContent=label;group.append(button);
  }

@@ -216,3 +216,37 @@ body { -webkit-tap-highlight-color:#25825e24; }
 .ai-health-result h3,.ai-health-source {margin:3px 0}
 .ai-health-attempts:empty {display:none}
 .ai-health-attempts {font-size:.85rem;color:var(--muted,#61766b)}
+
+/* A single entry point for the enabled workspace tools. */
+#pi-vault-launcher {display:none}
+.quick-widget-dock {bottom:max(18px,env(safe-area-inset-bottom))}
+.quick-widget-launcher {min-height:44px;padding-inline:18px}
+.quick-widget[data-widget=picker],.quick-widget[data-widget=wifi] {width:min(540px,calc(100% - 24px))}
+.quick-widget>header h2 {flex:1}
+.quick-widget>header [hidden] {display:none}
+.widget-choices,.quick-wifi-list {display:grid;gap:6px}
+.widget-choice,.quick-wifi-row {background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:12px 14px;text-align:start}
+.widget-choice {display:grid;grid-template-columns:minmax(0,1fr) auto;cursor:pointer}
+.widget-choice::after {content:'›';grid-column:2;grid-row:1/3;align-self:center}
+.widget-choice small,.quick-wifi-row small {display:block;color:var(--muted);margin-top:3px}
+.widget-choice:is(:hover,:focus-visible) {border-color:var(--forest)}
+.quick-wifi-head,.quick-wifi-row,.wifi-add-form {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.quick-wifi-head h3,.quick-wifi-row>div {flex:1;min-width:8em;margin:0;overflow-wrap:anywhere}
+.quick-wifi-row.connected {border-inline-start:4px solid #339568}
+.quick-wifi-status:empty,.quick-wifi-list:empty {display:none}
+.quick-wifi-status {font-size:.9rem}
+.quick-wifi-list h3 {margin:12px 0 4px}
+.wifi-add-form input {width:min(100%,13rem)}
+.fm-crumbs,.fm-filter-bar {display:flex;align-items:center;gap:5px;min-width:0}
+.fm-crumbs {flex-wrap:wrap;overflow-wrap:anywhere}
+.fm-crumbs button {border:0;padding:4px;background:transparent;color:var(--forest);font:inherit;cursor:pointer}
+.fm-crumbs button::after {content:' ›';color:var(--muted)}
+.fm-filter-bar output {min-width:2.5em;padding:4px;text-align:center;font-variant-numeric:tabular-nums;color:var(--muted)}
+.fm-pane.active {border-color:var(--forest)}
+.fm-row.selected {box-shadow:inset 3px 0 #359364}
+.fm-row:focus-visible,.fm-crumbs button:focus-visible {outline:2px solid var(--forest);outline-offset:-2px}
+@media(max-width:720px){.quick-widget-dock {bottom:calc(76px + env(safe-area-inset-bottom))}.vault-widget{bottom:calc(128px + env(safe-area-inset-bottom))}}
+@media(max-width:550px){
+ .fm-row .fm-open-folder {display:inline-flex;align-items:center;min-height:36px;padding:4px 7px}
+ .fm-row-more {min-width:32px;min-height:36px}
+}
