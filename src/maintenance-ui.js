@@ -1402,9 +1402,13 @@ piUiReady(()=>{
   const endpoint='/api/platform/ai-diagnostics';
   const post=data=>api(endpoint,{method:'POST',body:JSON.stringify(data)});
   const panel=el('section','','panel maintenance-panel ai-health');
-  const title=el('h2',t('Объяснить состояние устройства','Explain device health'));
-  const description=el('p',t('Сначала смотрим факты. По запросу модель объяснит причины и предложит проверки.',
-    'Review the measurements, then ask a model for possible causes and next checks.'));
+  const title=el('h2',t('Диагностика устройства','Device diagnostics'));
+  const description=el('p',t('Снимок системы, выводы по порогам и объяснение по запросу.',
+    'Review system readings and thresholds, then request an explanation.'));
+  const healthHeader=el('div','','ai-health-header');
+  const headingText=el('div');headingText.append(title,description);
+  const healthBadge=el('span',t('Ждём данные','Awaiting data'),'ai-health-badge');
+  healthHeader.append(headingText,healthBadge);
   const settings=el('details','','maintenance-wizard');
   settings.append(el('summary',t('Провайдеры и резервная модель','Providers and fallback model')));
   const form=el('form');
@@ -1430,16 +1434,28 @@ piUiReady(()=>{
   const configStatus=el('p','','fine-print');configStatus.setAttribute('role','status');
   form.append(hint,save,configStatus);settings.append(form);
   const measurements=el('dl','','ai-health-grid');
+  const observations=el('p','','ai-health-observations');
+  const timestamp=el('small','','fine-print');
   const notes=el('p','','maintenance-status');notes.setAttribute('role','status');
-  const answer=el('p','','ai-health-answer');answer.hidden=true;
-  const allowCloud=el('input');allowCloud.type='checkbox';
-  const permission=field(t('Разрешить отправить эти показатели внешнему провайдеру',
-    'Allow sending these measurements to a cloud provider'),allowCloud);
-  const actions=el('div','','form-actions');
-  const sample=el('button',t('Обновить показатели','Refresh measurements'),'button secondary');
-  const start=el('button',t('Объяснить','Explain'),'button primary');
+  const resultBox=el('section','','ai-health-result');resultBox.hidden=true;
+  const resultTitle=el('h3',t('Результат диагностики','Diagnostic result'));
+  const resultSource=el('p','','ai-health-source');
+  const answer=el('p','','ai-health-answer');
+  const attemptList=el('ul','','ai-health-attempts');
+  resultBox.append(resultTitle,resultSource,answer,attemptList);
+  const mode=el('select');
+  mode.add(new Option(t('Только локальные источники','Local sources only'),'local'));
+  mode.add(new Option(t('Внешние провайдеры → Ollama','Cloud providers → Ollama'),'cloud'));
+  const permission=field(t('Источник объяснения','Explanation source'),mode);
+  const privacy=el('p',t('Внешним сервисам передаются только числовые показатели и коды сработавших правил.',
+    'Cloud requests carry numerical measurements and threshold IDs only.'),'fine-print');
+  privacy.hidden=true;mode.onchange=()=>{privacy.hidden=mode.value!=='cloud';};
+  const actions=el('div','','form-actions ai-health-actions');
+  const sample=el('button',t('Обновить снимок','Refresh readings'),'button secondary');
+  const start=el('button',t('Получить объяснение','Get explanation'),'button primary');
   sample.type=start.type='button';start.disabled=true;actions.append(sample,start);
-  panel.append(title,description,measurements,permission,actions,notes,answer,settings);
+  const commandBar=el('div','','ai-health-command');commandBar.append(permission,actions);
+  panel.append(healthHeader,measurements,timestamp,observations,commandBar,privacy,notes,resultBox,settings);
   const heading=system.querySelector('.page-intro');
   if(heading)heading.after(panel);else system.prepend(panel);
 
@@ -1468,8 +1484,11 @@ piUiReady(()=>{
       const tile=el('div');tile.append(el('dt',label),el('dd',value));return tile;
     }));
     const checks=alerts.map(id=>findings[id]?.()).filter(Boolean);
-    notes.textContent=checks.join(' · ')||t('По базовым порогам отклонений нет.','Baseline thresholds show no issues.');
-    answer.hidden=true;
+    healthBadge.textContent=checks.length?t('Требует внимания','Needs attention'):t('В пределах порогов','Within thresholds');
+    healthBadge.dataset.attention=String(checks.length>0);
+    observations.textContent=checks.join(' · ')||t('По базовым порогам отклонений нет.','Baseline thresholds show no issues.');
+    timestamp.textContent=t('Снимок в ','Readings at ')+new Date().toLocaleTimeString(document.documentElement.lang);
+    resultBox.hidden=true;notes.textContent='';
   };
   async function status(){
     const config=await api(endpoint);
@@ -1486,14 +1505,15 @@ piUiReady(()=>{
   let busy=false;
   async function refresh(){
     if(busy)return;
-    busy=true;start.disabled=sample.disabled=true;
+    busy=true;start.disabled=sample.disabled=true;notes.textContent=t('Собираем показатели…','Collecting readings…');
     try{report(await post({op:'snapshot'}));start.disabled=false;}
     catch(error){notes.textContent=error.message;}
     finally{sample.disabled=false;busy=false;}
   }
   let loaded=false;
   function activate(){
-    if(loaded||!system.classList.contains('active'))return;
+    if(!system.classList.contains('active')){loaded=false;return;}
+    if(loaded)return;
     loaded=true;refresh();
   }
   new MutationObserver(activate).observe(system,{attributes:true,attributeFilter:['class']});
@@ -1516,12 +1536,12 @@ piUiReady(()=>{
   sample.onclick=refresh;
   start.onclick=async()=>{
     if(busy)return;
-    busy=true;sample.disabled=start.disabled=true;answer.hidden=true;
+    busy=true;sample.disabled=start.disabled=true;resultBox.hidden=true;mode.disabled=true;
     try{
-      const job=await post({op:'start',cloud:allowCloud.checked,language:document.documentElement.lang});
+      const job=await post({op:'start',cloud:mode.value==='cloud',language:document.documentElement.lang});
       report(job);
-      const baseline=notes.textContent;
-      notes.textContent=baseline+' '+t('Выполняется запрос…','Request in progress…');
+      notes.textContent=t('Получаем объяснение. Локальная модель может отвечать около минуты.',
+        'Getting an explanation. The local model can take about a minute.');
       const deadline=Date.now()+150000;
       let result;
       while(Date.now()<deadline){
@@ -1531,11 +1551,166 @@ piUiReady(()=>{
       }
       if(result?.state!=='complete')throw Error(t('Запрос не завершился вовремя. Показатели доступны выше.',
         'The request did not finish in time. The metrics remain available.'));
-      const attempts=result.attempts.map(item=>providerName(item.provider)+' — '+reasons[item.reason]());
-      notes.textContent=baseline+' · '+t('Источник: ','Source: ')+providerName(result.source)+
-        (result.model?' · '+result.model:'')+(attempts.length?' · '+attempts.join(' · '):'');
-      answer.textContent=result.answer;answer.hidden=!result.answer;
+      notes.textContent='';
+      resultSource.textContent=t('Источник: ','Source: ')+providerName(result.source)+(result.model?' · '+result.model:'');
+      answer.textContent=result.answer||t('Модель недоступна. Выше показаны факты и выводы по порогам.',
+        'A model was unavailable. Measurements and threshold findings are shown above.');
+      attemptList.replaceChildren(...result.attempts.map(item=>el('li',providerName(item.provider)+' — '+(reasons[item.reason]?.()||item.reason))));
+      resultBox.hidden=false;
     }catch(error){notes.textContent=error.message;}
-    finally{busy=false;sample.disabled=start.disabled=false;}
+    finally{busy=false;sample.disabled=start.disabled=mode.disabled=false;}
   };
+});
+
+piUiReady(()=>{
+  const app=document.getElementById('app');
+  if(!app)return;
+  const get=id=>document.getElementById(id);
+  const create=(tag,label='',cls='')=>{
+    const node=document.createElement(tag);node.textContent=label;if(cls)node.className=cls;return node;
+  };
+  const btn=(label,cls='button secondary')=>{
+    const button=create('button',label,cls);button.type='button';return button;
+  };
+  const definitions={
+    system:{name:'Система',togglePage:'system',panels:()=>[get('system-metrics'),get('quick-health-history')]},
+    wifi:{name:'Wi‑Fi',togglePage:'network',panels:()=>[get('wifi-list')?.closest('.panel')]},
+    vpn:{name:'VPN и туннели',togglePage:'tunnels',panels:()=>pagePanels('tunnels')},
+    files:{name:'Файлы',togglePage:'files',panels:()=>pagePanels('files')},
+  };
+  function pagePanels(page){
+    return [...(get('page-'+page)?.children||[])].filter(node=>!node.matches('.page-intro'));
+  }
+  const enabled=new Set();
+  for(const id of Object.keys(definitions)){
+    try{if(localStorage.getItem('pi-widget-'+id)==='on')enabled.add(id);}catch(_){}
+  }
+  const dock=create('nav','','quick-widget-dock');dock.setAttribute('aria-label','Виджеты');
+  const dialog=create('dialog','','quick-widget');
+  const header=create('header'),title=create('h2');title.id='quick-widget-title';
+  dialog.setAttribute('aria-labelledby',title.id);
+  const close=btn('Закрыть');
+  const body=create('div','','quick-widget-body');
+  header.append(title,close);dialog.append(header,body);app.append(dock,dialog);
+  let current='',ported=[],timer;
+
+  function restoration(){
+    if(!current)return;
+    if(current==='files'&&typeof fmCloseMenu==='function')fmCloseMenu();
+    for(const [node,marker] of ported)marker.replaceWith(node);
+    ported=[];current='';body.replaceChildren();clearInterval(timer);
+  }
+  close.onclick=()=>dialog.close();
+  dialog.addEventListener('close',restoration);
+  new MutationObserver(()=>{
+    if(app.classList.contains('hidden')&&dialog.open){dialog.close();restoration();}
+  }).observe(app,{attributes:true,attributeFilter:['class']});
+  const history=create('section','','panel quick-history');
+  history.id='quick-health-history';
+  const historyControls=create('div','','quick-history-controls');
+  const range=create('select'),series=create('select');
+  range.setAttribute('aria-label','Период мониторинга');
+  series.setAttribute('aria-label','Показатель мониторинга');
+  for(const [name,value] of [['1 час','1'],['24 часа','24'],['7 дней','168']])range.add(new Option(name,value));
+  range.value='24';
+  for(const [name,value] of [['CPU','cpu'],['Температура','temperature'],['Диск','disk']])series.add(new Option(name,value));
+  const historyRefresh=btn('Обновить');
+  historyControls.append(range,series,historyRefresh);
+  history.append(create('h3','История мониторинга'),historyControls);
+  const graph=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  graph.setAttribute('viewBox','0 0 480 85');
+  graph.setAttribute('role','img');graph.setAttribute('aria-label','График мониторинга');
+  const line=document.createElementNS(graph.namespaceURI,'path');
+  line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');
+  graph.append(line);
+  const status=create('p','','fine-print');status.setAttribute('role','status');history.append(graph,status);
+  get('system-metrics')?.after(history);
+  let historyRevision=0;
+  async function refreshHistory(){
+    const revision=++historyRevision,hours=Number(range.value),metric=series.value;
+    status.textContent='Загружаем историю…';line.removeAttribute('d');
+    try{
+      const data=await api('/api/platform/ai-diagnostics',{method:'POST',body:JSON.stringify({op:'history',hours})});
+      if(revision!==historyRevision)return;
+      const samples=data.samples.filter(item=>Number.isFinite(item[metric]));
+      let previous=-Infinity;
+      const path=samples.map(sample=>{
+        const x=(sample.bucket-data.start)*480/(data.end-data.start);
+        const y=80-Math.min(100,Math.max(0,sample[metric]))*.75;
+        const command=sample.bucket-previous>data.period*1.5?'M':'L';previous=sample.bucket;
+        return command+x.toFixed(1)+','+y.toFixed(1);
+      });
+      if(path.length===1)path.push('l2,0');
+      line.setAttribute('d',path.join(' '));
+      const last=samples.at(-1),unit=metric==='temperature'?' °C':'%';
+      status.textContent=last?'Последнее значение: '+Math.round(last[metric]*10)/10+unit+' · '+
+        new Date(last.bucket*1000).toLocaleString()+' · измерений: '+samples.length:'История ещё не накопилась за выбранный период.';
+    }catch(error){if(revision===historyRevision)status.textContent=error.message;}
+  }
+  range.onchange=series.onchange=historyRefresh.onclick=refreshHistory;
+  const systemPage=get('page-system');
+  if(systemPage){
+    const refreshOnSystemPage=()=>{if(systemPage.classList.contains('active'))refreshHistory();};
+    new MutationObserver(refreshOnSystemPage).observe(systemPage,{attributes:true,attributeFilter:['class']});
+    refreshOnSystemPage();
+  }
+  function vpnStatus(){
+    const box=create('section','','panel quick-vpn-control');
+    const label=create('strong','Gluetun');
+    const status=create('span','','fine-print');
+    const toggle=btn('Запустить');
+    box.append(label,status,toggle);body.prepend(box);
+    const update=()=>{
+      const vpn=typeof state!=='undefined'?state?.services?.find(item=>item.id==='vpn'):null;
+      const running=vpn?.state==='running';
+      status.textContent=vpn?(running?'Работает':'Остановлен'):'Состояние недоступно';
+      toggle.textContent=running?'Остановить':'Запустить';
+      toggle.disabled=!vpn;
+      toggle.dataset.action=running?'vpn:stop':'vpn:start';
+    };
+    update();timer=setInterval(update,2000);
+  }
+  function open(id){
+    if(dialog.open)return;
+    const def=definitions[id];
+    const panels=def.panels().filter(Boolean);
+    if(!panels.length)return;
+    current=id;title.textContent=def.name;dialog.dataset.widget=id;
+    for(const panel of panels){
+      const marker=document.createComment('pi-widget-'+id);
+      panel.before(marker);ported.push([panel,marker]);body.append(panel);
+    }
+    dialog.showModal();close.focus();
+    if(id==='files'&&typeof fmActivate==='function')fmActivate();
+    if(id==='wifi'&&typeof loadWifi==='function'){loadWifi();if(typeof wifiDiagnostic==='function')wifiDiagnostic();}
+    if(id==='vpn'&&typeof loadExtras==='function'){loadExtras();vpnStatus();}
+    if(id==='system')refreshHistory();
+    document.dispatchEvent(new Event('pi:widget-open'));
+  }
+  function sync(id){
+    const value=enabled.has(id);
+    for(const checkbox of document.querySelectorAll('[data-widget-toggle="'+id+'"]'))checkbox.checked=value;
+    dock.replaceChildren();
+    for(const [key,def] of Object.entries(definitions)){
+      if(!enabled.has(key))continue;
+      const launch=btn(def.name,'quick-widget-launcher');launch.setAttribute('aria-haspopup','dialog');
+      launch.onclick=()=>open(key);dock.append(launch);
+    }
+    dock.hidden=!dock.childElementCount;
+  }
+  function addToggle(id,anchor){
+    if(!anchor)return;
+    const label=create('label','','quick-widget-toggle');
+    const input=create('input');input.type='checkbox';input.dataset.widgetToggle=id;
+    input.onchange=()=>{
+      if(input.checked)enabled.add(id);else enabled.delete(id);
+      try{localStorage.setItem('pi-widget-'+id,input.checked?'on':'off');}catch(_){}
+      sync(id);
+    };
+    label.append(input,create('span','Включить виджет: '+definitions[id].name));anchor.append(label);
+  }
+  for(const [id,def] of Object.entries(definitions)){
+    addToggle(id,get('page-'+def.togglePage)?.querySelector('.page-intro'));
+    sync(id);
+  }
 });

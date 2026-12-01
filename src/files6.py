@@ -181,7 +181,10 @@ def rename(d):
  if p==root_path(d.get('root')):raise ValueError('Нельзя переименовать корень раздела.')
  dest=child(p.parent,d.get('name',''));p.rename(dest);return {'message':'Переименовано.'}
 def check_tree(p):
- if p.is_symlink():raise ValueError('Операции с символическими ссылками не поддерживаются.')
+ info=p.lstat()
+ if stat.S_ISLNK(info.st_mode):raise ValueError('Операции с символическими ссылками не поддерживаются.')
+ if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+  raise ValueError('Специальные файлы не поддерживаются.')
  if p.is_dir():
   count=0
   for parent,dirs,files in os.walk(p,followlinks=False):
@@ -190,7 +193,7 @@ def check_tree(p):
     if count>10000:raise ValueError('Слишком много элементов в папке.')
     item=Path(parent)/n
     metadata=item.lstat()
-    if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)) or metadata.st_dev!=p.stat().st_dev:
+    if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISDIR(metadata.st_mode)) or metadata.st_dev!=info.st_dev:
      raise ValueError('Папка содержит ссылку, специальный файл или другую точку монтирования.')
 def transfer(d):
  p=resolve(d.get('root'),d.get('path',''));destdir=resolve(d.get('dest_root'),d.get('dest_path',''))
@@ -291,22 +294,38 @@ def upload_cancel(d):
    except OSError:pass
  return {'message':'Загрузка отменена.'}
 def zip_create(d):
- p=resolve(d.get('root'),d.get('path',''));check_tree(p);dest=child(p.parent,validname(d.get('name','')))
+ root=d.get('root')
+ if 'names' in d:
+  parent=resolve(root,d.get('path',''))
+  names=d['names']
+  if not isinstance(names,list) or not 1<=len(names)<=200 or not parent.is_dir():
+   raise ValueError('Выберите от 1 до 200 файлов или папок.')
+  names=[validname(name) for name in names]
+  if len(set(names))!=len(names):raise ValueError('В выборе есть повторяющиеся имена.')
+  paths=[resolve(root,str((parent/name).relative_to(root_path(root)))) for name in names]
+ else:
+  selected=resolve(root,d.get('path',''))
+  if selected==root_path(root):raise ValueError('Выберите файл или папку.')
+  parent,paths=selected.parent,[selected]
+ for path in paths:check_tree(path)
+ dest=child(parent,validname(d.get('name','')))
  if not dest.name.lower().endswith('.zip'):raise ValueError('Имя архива должно оканчиваться на .zip')
- try:
-  with zipfile.ZipFile(dest,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=4,allowZip64=True) as z:
-   if p.is_dir():
-    for parent,dirs,files in os.walk(p,followlinks=False):
-     for name in files:
-      f=Path(parent)/name;z.write(f,str(f.relative_to(p.parent)))
-     for name in dirs:
-      folder=Path(parent)/name
-      if not any(folder.iterdir()):z.writestr(str(folder.relative_to(p.parent))+'/',b'')
-   else:z.write(p,p.name)
-  owner(dest,dest.parent)
- except Exception:
-  if dest.exists():dest.unlink()
-  raise
+ # Acquire the destination exclusively. A concurrent collision is never removed.
+ with dest.open('xb') as output:
+  created=identity(os.fstat(output.fileno()))
+  try:
+   with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=4,allowZip64=True) as archive:
+    for path in paths:
+     archive.write(path,str(path.relative_to(parent)))
+     if path.is_dir():
+      for folder,dirs,files in os.walk(path,followlinks=False):
+       for name in dirs+files:
+        item=Path(folder)/name
+        archive.write(item,str(item.relative_to(parent)))
+   owner(dest,parent)
+  except Exception:
+   if dest.exists() and identity(dest.lstat())==created:dest.unlink()
+   raise
  return {'message':'ZIP-архив создан.'}
 def extract(d):
  p=resolve(d.get('root'),d.get('path',''));dest=child(p.parent,validname(d.get('name','')));low=p.name.lower()

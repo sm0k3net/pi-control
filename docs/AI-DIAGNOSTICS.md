@@ -1,10 +1,10 @@
 # AI-assisted device diagnosis
 
-Open **System → Explain device health**. Threshold rules report high load, low available memory, low free disk space or high temperature without an AI provider. Refresh collects a new snapshot. **Explain** asks a configured provider for observations, possible causes and read-only checks. The result shows which provider answered and why an earlier provider failed.
+Open **System → Device diagnostics**. Threshold rules report high load, low available memory, low free disk space or high temperature without an AI provider. Refresh collects a new snapshot. **Get explanation** asks a configured provider for observations, possible causes and read-only checks. The result shows which provider answered and why an earlier provider failed.
 
 ## Provider order
 
-Choose a first cloud provider. Pi Control then tries the remaining configured services in the order OpenRouter, DeepSeek API, OpenCode Zen. Blank model IDs disable a service. External inference requires the consent checkbox for the current page. Provider requests include only CPU core count and load average, memory, temperature, root disk usage, uptime and rule IDs.
+Choose a first cloud provider. Pi Control then tries the remaining configured services in the order OpenRouter, DeepSeek API, OpenCode Zen. Blank model IDs disable a service. External inference requires selecting Cloud providers → Ollama for the current page. Provider requests include only CPU core count and load average, memory, temperature, root disk usage, uptime and rule IDs.
 
 | Provider | Configuration |
 | --- | --- |

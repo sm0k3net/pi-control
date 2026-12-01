@@ -18,6 +18,8 @@ def connect():
             level TEXT NOT NULL, message TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS conditions (key TEXT PRIMARY KEY, since INTEGER NOT NULL, notified INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS health_samples (
+            bucket INTEGER PRIMARY KEY, cpu REAL, temperature REAL, disk INTEGER NOT NULL);
     """)
     return conn
 
@@ -102,6 +104,10 @@ def condition(conn, key, active, duration, message, now):
 def monitor(cpu, temperature, disk, vpn_unavailable):
     now = int(time.time())
     with closing(connect()) as conn, conn:
+        bucket = now - now % 300
+        if cpu is not None:
+            conn.execute('INSERT OR IGNORE INTO health_samples VALUES (?,?,?,?)', (bucket, cpu, temperature, disk))
+            conn.execute('DELETE FROM health_samples WHERE bucket < ?', (bucket - 86400 * 7,))
         cfg = settings(conn)
         if cpu is not None:
             condition(conn, 'cpu', cpu >= cfg['cpu_percent'], cfg['cpu_minutes'] * 60,
@@ -114,3 +120,13 @@ def monitor(cpu, temperature, disk, vpn_unavailable):
         if vpn_unavailable is not None:
             condition(conn, 'vpn', cfg['vpn'] and vpn_unavailable, 120,
                       'Gluetun не готов, хотя VPN должен работать.', now)
+
+
+def health_history(hours):
+    if type(hours) is not int or hours not in (1, 24, 168):
+        raise ValueError('Выберите период истории.')
+    end = int(time.time())
+    start = end - hours * 3600
+    with closing(connect()) as conn:
+        return {'start': start, 'end': end, 'period': 300, 'samples': [dict(row) for row in conn.execute(
+            'SELECT bucket, cpu, temperature, disk FROM health_samples WHERE bucket >= ? ORDER BY bucket', (start,))]}

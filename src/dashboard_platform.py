@@ -222,6 +222,8 @@ def diagnostics_action(owner, data):
         return diagnostics_save(data)
     if op == 'snapshot':
         return diagnostics_snapshot()
+    if op == 'history':
+        return platform_events.health_history(data.get('hours', 24))
     with DIAGNOSTICS_LOCK:
         if op == 'poll':
             if (not DIAGNOSTICS_JOB or DIAGNOSTICS_JOB.get('owner') != owner or data.get('job') != DIAGNOSTICS_JOB.get('id')
