@@ -1,3 +1,15 @@
+import fcntl
+import hashlib
+import json
+import lzma
+import os
+import re
+import stat
+import struct
+import subprocess
+import threading
+from pathlib import Path
+
 import ipaddress
 import usb_backup
 import os,shutil,stat,time,uuid,threading,zipfile,tarfile,hashlib,html,re,secrets,urllib.parse,subprocess,http.client,json,mimetypes
@@ -510,8 +522,286 @@ def search_knowledge(d):
  return {'items':matches,'checked':checked,'partial':partial}
 
 def dispatch(op,d):
+ if op=='media':return media_action(d,resolve)
+ if op=='transfer-job':return transfer_job(d)
  f={'knowledge-search':search_knowledge,'list':items,'mkdir':make_dir,'touch':make_file,'chmod':chmod_item,'rename':rename,'transfer':transfer,'delete':delete,'read':read_text,'write':write_text,'upload-begin':upload_begin,'upload-end':upload_end,'upload-cancel':upload_cancel,'zip':zip_create,'extract':extract,'share-start':public_start,'share-stop':lambda x:public_stop(),'share-status':lambda x:public_status(),'telegram':telegram}.get(op)
  if not f:raise ValueError('Неизвестная операция.')
  if op=='share-start':
   with share_guard:return f(d)
  return f(d)
+
+
+MEDIA_GUARD = usb_backup.FILES_STATE / 'media.lock'
+BLOCK_SIZE = 4 * 1024 * 1024
+MEDIA_LOCK = threading.Lock()
+MEDIA_JOB = {}
+# Linux BLKGETDISKSEQ returns the incarnation of the disk behind an open fd.
+DISKSEQ = 0x80081280
+
+
+def media_inventory():
+    tree = json.loads(usb_backup.run(['lsblk', '-Jb', '-o',
+        'PATH,TYPE,TRAN,RO,SIZE,MOUNTPOINTS,MAJ:MIN,MODEL']))
+    disks = {}
+    for disk in tree['blockdevices']:
+        path = disk.get('path') or ''
+        if (disk['type'] != 'disk' or disk.get('tran') != 'usb' or disk.get('ro')
+                or not re.fullmatch(r'/dev/sd[a-z]+', path)):
+            continue
+        device = Path('/sys/class/block') / Path(path).name
+        if not any(re.fullmatch(r'usb\d+', part) for part in device.resolve().parts):
+            continue
+        try:
+            sequence = int((device / 'diskseq').read_text())
+        except (OSError, ValueError):
+            continue
+        children = disk.get('children', [])
+        if any(entry['type'] != 'part' or entry.get('children') for entry in children):
+            continue
+        volumes = [disk, *children]
+        if any((Path('/sys/dev/block') / v['maj:min'] / 'holders').is_dir()
+               and any((Path('/sys/dev/block') / v['maj:min'] / 'holders').iterdir()) for v in volumes):
+            continue
+        mounts = sorted({m for v in volumes for m in (v.get('mountpoints') or []) if m})
+        managed = all(Path(m).parent == usb_backup.FILES_MOUNT for m in mounts)
+        if not managed or any(v.get('ro') for v in volumes):
+            continue
+        ident = f"{disk['maj:min']}:{sequence}"
+        disks[ident] = {'id': ident, 'sequence': sequence, 'path': path,
+                        'model': disk.get('model') or '', 'size': disk['size'], 'mounts': mounts,
+                        'number': disk['maj:min'], 'volumes': [
+                            {k: v[k] for k in ('path', 'size', 'maj:min')} for v in (children or [disk])
+                            if re.fullmatch(r'/dev/sd[a-z]+[0-9]*', v['path'])]}
+    return disks
+
+
+def media_update(**fields):
+    with MEDIA_LOCK:
+        MEDIA_JOB.update(fields)
+
+
+def media_image_write(source, device, capacity, expected):
+    with (lzma.LZMAFile(source) if source.name.endswith('.xz') else source.open('rb')) as image:
+        size = os.fstat(image.fileno()).st_size if source.suffix == '.img' else None
+        if size is not None and (not size or size > capacity):
+            raise ValueError('Образ пуст или больше накопителя.')
+        # Validate the decompressed size and digest before changing the disk.
+        digest = hashlib.sha256()
+        total = 0
+        while chunk := image.read(BLOCK_SIZE):
+            total += len(chunk)
+            if total > capacity:
+                raise ValueError('Образ больше накопителя.')
+            digest.update(chunk)
+        if not total or (expected and expected != digest.hexdigest()):
+            raise ValueError('Образ пуст или его SHA-256 не совпадает.')
+        image.seek(0)
+        media_update(phase='writing', total=total, done=0)
+        written = hashlib.sha256()
+        remaining = total
+        while remaining:
+            chunk = image.read(min(BLOCK_SIZE, remaining))
+            if not chunk:
+                raise ValueError('Образ изменился во время записи.')
+            device.write(chunk)
+            written.update(chunk)
+            remaining -= len(chunk)
+            media_update(done=total-remaining)
+        if written.digest() != digest.digest():
+            raise ValueError('Образ изменился во время записи.')
+        device.flush()
+        os.fsync(device.fileno())
+        os.posix_fadvise(device.fileno(), 0, total, os.POSIX_FADV_DONTNEED)
+        device.seek(0)
+        media_update(phase='verifying', done=0)
+        check = hashlib.sha256()
+        remaining = total
+        while remaining:
+            chunk = device.read(min(BLOCK_SIZE, remaining))
+            if not chunk:
+                raise ValueError('Устройство отключено во время чтения.')
+            check.update(chunk)
+            remaining -= len(chunk)
+            media_update(done=total-remaining)
+        if check.digest() != digest.digest():
+            raise ValueError('Записанные данные не совпадают с образом.')
+
+
+def media_perform(ident, operation, volume, source, expected):
+    try:
+        with usb_backup.lock(MEDIA_GUARD, blocking=True):
+            disk = media_inventory().get(ident)
+            if not disk:
+                raise ValueError('Накопитель отключён, занят или защищён.')
+            if operation == 'format' and not shutil.which('mkfs.ext4'):
+                raise ValueError('Для форматирования установите системный пакет e2fsprogs.')
+            for mount in disk['mounts']:
+                usb_backup.run(['umount', '--', mount], timeout=15)
+            disk = media_inventory().get(ident)
+            if not disk or disk['mounts']:
+                raise ValueError('Накопитель изменился или снова смонтирован.')
+            target = next((v for v in disk['volumes'] if v['path'] == volume), None)
+            if operation == 'image':
+                target = {'path': disk['path'], 'maj:min': disk['number']}
+            if not target:
+                raise ValueError('Раздел недоступен.')
+            flags = os.O_NOFOLLOW | (os.O_RDWR | os.O_EXCL if operation == 'image' else os.O_RDONLY | os.O_NONBLOCK)
+            fd = os.open(target['path'], flags)
+            try:
+                info = os.fstat(fd)
+                number = f'{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}'
+                if not stat.S_ISBLK(info.st_mode) or number != target['maj:min']:
+                    raise ValueError('Устройство изменилось.')
+                sequence = struct.unpack('=Q', fcntl.ioctl(fd, DISKSEQ, bytes(8)))[0]
+                if sequence != disk['sequence']:
+                    raise ValueError('Накопитель был переподключён.')
+                if operation == 'image':
+                    with os.fdopen(os.dup(fd), 'r+b', buffering=BLOCK_SIZE) as device:
+                        media_image_write(source, device, disk['size'], expected)
+                    fcntl.ioctl(fd, 0x125F)  # BLKRRPART, refresh the kernel partition table.
+                else:
+                    if ident not in media_inventory():
+                        raise ValueError('Накопитель был переподключён.')
+                    media_update(phase='formatting')
+                    subprocess.run([shutil.which('mkfs.ext4'), '-q', '-F', f'/proc/self/fd/{fd}'],
+                                   pass_fds=(fd,), stdin=subprocess.DEVNULL, capture_output=True,
+                                   check=True, timeout=600)
+            finally:
+                os.close(fd)
+        media_update(phase='complete')
+    except (OSError, ValueError, EOFError, lzma.LZMAError, subprocess.SubprocessError) as error:
+        media_update(phase='failed', error=str(error) if isinstance(error, ValueError) else
+               'Операция прервана. Проверьте образ, состояние накопителя и журнал системы.')
+
+
+def media_action(data, resolve):
+    if data.get('op') == 'status':
+        with MEDIA_LOCK:
+            job = dict(MEDIA_JOB)
+        return {'disks': list(media_inventory().values()), 'job': job}
+    operation, ident = data.get('op'), data.get('disk')
+    if operation not in ('format', 'image') or not isinstance(ident, str):
+        raise ValueError('Неизвестная операция.')
+    disk = media_inventory().get(ident)
+    if not disk or data.get('confirm') != Path(disk['path']).name:
+        raise ValueError('Выберите USB-накопитель и введите имя устройства для подтверждения.')
+    if operation == 'format' and not any(v['path'] == data.get('volume') for v in disk['volumes']):
+        raise ValueError('Выберите раздел накопителя.')
+    source = None
+    expected = str(data.get('sha256', '')).lower()
+    if operation == 'image':
+        if expected and not re.fullmatch('[a-f0-9]{64}', expected):
+            raise ValueError('Укажите SHA-256 распакованного образа.')
+        source = resolve('home', data.get('image', ''))
+        if (not source.is_file() or source.stat().st_dev != resolve('home').stat().st_dev
+                or not source.name.endswith(('.img', '.img.xz'))):
+            raise ValueError('Сохраните файл .img или .img.xz на внутреннем диске в домашней папке.')
+    usb_backup.FILES_STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with MEDIA_LOCK:
+        if MEDIA_JOB.get('phase') not in (None, 'complete', 'failed'):
+            raise ValueError('Дождитесь завершения текущей операции.')
+        MEDIA_JOB.clear()
+        MEDIA_JOB.update(phase='preparing', disk=disk['path'], done=0, total=0)
+    threading.Thread(target=media_perform, args=(ident, operation, data.get('volume'), source, expected),
+                     daemon=True).start()
+    return {'job': dict(MEDIA_JOB)}
+
+
+TRANSFER_LOCK = threading.Lock()
+TRANSFER_JOBS = {}
+
+
+def transfer_job(data):
+    if data.get('job'):
+        token = data['job']
+        with TRANSFER_LOCK:
+            if not isinstance(token, str) or token not in TRANSFER_JOBS:
+                raise ValueError('Операция не найдена.')
+            return dict(TRANSFER_JOBS[token])
+    with TRANSFER_LOCK:
+        for key, value in list(TRANSFER_JOBS.items()):
+            if value.get('expires', float('inf')) < time.monotonic():
+                del TRANSFER_JOBS[key]
+        if sum('expires' not in value for value in TRANSFER_JOBS.values()) >= 4 or len(TRANSFER_JOBS) >= 400:
+            raise ValueError('Слишком много операций. Повторите позже.')
+        token = secrets.token_hex(16)
+        job = {'phase': 'preparing', 'done': 0, 'total': 0}
+        TRANSFER_JOBS[token] = job
+    threading.Thread(target=transfer_worker, args=(data, job), daemon=True).start()
+    return {'job': token}
+
+
+def transfer_worker(data, job):
+    def report(**fields):
+        with TRANSFER_LOCK:
+            job.update(fields)
+
+    try:
+        source = resolve(data.get('root'), data.get('path', ''))
+        folder = resolve(data.get('dest_root'), data.get('dest_path', ''))
+        op = data.get('op')
+        if op not in ('copy', 'move') or source == root_path(data.get('root')) or not folder.is_dir():
+            raise ValueError('Недопустимая операция.')
+        if folder == source or source in folder.parents:
+            raise ValueError('Нельзя скопировать папку внутрь самой себя.')
+        destination = child(folder, source.name)
+        check_tree(source)
+        import ctypes
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+        def publish(src, dst):
+            if rename(-100, os.fsencode(src), -100, os.fsencode(dst), 1):
+                code = ctypes.get_errno()
+                raise OSError(code, os.strerror(code))
+
+        original = source.stat()
+        if op == 'move' and original.st_dev == folder.stat().st_dev:
+            publish(source, destination)
+        else:
+            paths = [Path(parent) / name for parent, _, names in os.walk(source)
+                     for name in names] if source.is_dir() else [source]
+            total = sum(path.stat().st_size for path in paths)
+            report(phase='copying', total=total)
+            done = 0
+
+            def copy_file(src, dst):
+                nonlocal done
+                fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as infile:
+                    if not stat.S_ISREG(os.fstat(infile.fileno()).st_mode):
+                        raise ValueError('Исходный файл изменился.')
+                    with open(dst, 'xb') as outfile:
+                        while chunk := infile.read(BLOCK_SIZE):
+                            outfile.write(chunk)
+                            done += len(chunk)
+                            report(done=done)
+                shutil.copystat(src, dst, follow_symlinks=False)
+
+            stage = folder / ('.pi-upload-' + secrets.token_hex(16))
+            stage.mkdir(mode=0o700)
+            try:
+                staged = stage / source.name
+                if source.is_dir():
+                    shutil.copytree(source, staged, symlinks=True, copy_function=copy_file)
+                else:
+                    copy_file(source, staged)
+                check_tree(staged)
+                owner(staged, folder)
+                for path in staged.rglob('*') if staged.is_dir() else ():
+                    owner(path, folder)
+                publish(staged, destination)
+            finally:
+                shutil.rmtree(stage)
+            if op == 'move':
+                report(phase='removing')
+                try:
+                    if not os.path.samestat(original, source.lstat()):
+                        raise ValueError('Исходный элемент был заменён.')
+                    delete(data)
+                except (OSError, ValueError):
+                    raise ValueError('Копия создана. Исходный элемент не удалось удалить полностью.')
+        report(phase='complete')
+    except (OSError, ValueError, AttributeError) as error:
+        report(phase='failed', error=str(error) if isinstance(error, ValueError) else
+               'Файловая операция не выполнена. Проверьте свободное место, доступ и имя назначения.')
+    finally:
+        report(expires=time.monotonic() + 600)

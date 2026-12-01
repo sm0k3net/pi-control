@@ -53,7 +53,7 @@ Check out the intended release tag before running the installer:
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.1.8
+git switch --detach v1.1.9
 sudo python3 scripts/install-node.py --upgrade
 ```
 

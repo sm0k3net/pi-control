@@ -16,7 +16,8 @@ def main():
         try:
             retry = usb.FILES_RESCAN.exists()
             usb.FILES_RESCAN.unlink(missing_ok=True)
-            new = usb.automount_files(usb.devices(), state, retry)
+            with usb.lock(usb.FILES_STATE / 'media.lock', blocking=True):
+                new = usb.automount_files(usb.devices(), state, retry)
             if state != new or not cache.exists():
                 usb.save(cache, new)
             state = new
