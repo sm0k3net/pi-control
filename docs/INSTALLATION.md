@@ -2,9 +2,9 @@
 
 [Русский](INSTALLATION.ru.md) · [Architecture](ARCHITECTURE.md) · [Usage](USER-GUIDE.md)
 
-## Current status: a clean installation is not available
+## Controller and lightweight node
 
-The repository is a partial source snapshot, not an installer or a complete backup. Do **not** deploy it over a working machine or expect the steps below to recreate the owner's device. The deployed Docker Compose files, `/usr/local/bin/pi-*` helpers, service unit, certificates, configuration, original `logo.png` and runtime state have not been recovered or verified. Service names and paths in source are device-specific. There is no verified fresh-install, upgrade, rollback or restore test.
+For a new lightweight remote device, use the [node installer](NODE-INSTALL.md). For an existing managed controller, open **Settings → System → Pi Control updates**, review the release notes and install the verified UI and server bundles. The [operations guide](OPERATIONS.md#server-maintenance-and-usb-recovery) explains rollback. A fresh controller installation still needs site-specific service units, scripts, Compose definitions and configuration.
 
 ## 1. Prepare a target for eventual deployment
 
@@ -23,7 +23,7 @@ node --check src/app.js
 node --check src/filemanager.js
 ```
 
-The repository is private unless its owner changes visibility; clone access requires GitHub authorization. These commands perform syntax checks only. The server cannot be safely started just by cloning: it requires missing configuration, certificates, system setup and helper scripts.
+These commands perform syntax checks only. The server cannot be safely started just by cloning: it requires missing configuration, certificates, system setup and helper scripts.
 
 ## 3. Inventory an existing installation
 

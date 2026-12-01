@@ -6,7 +6,7 @@ This installs **only the lightweight remote node**, not the main Pi Control pane
 
 ## Requirements
 
-Debian/Raspberry Pi OS with a running systemd, Python 3, `apt-get`, at least 450 MB RAM and 2 GiB free storage, sudo/root, port 8484 available, network access for package installation if Docker or OpenSSL are missing. The account must have access to the private GitHub repository. Network and firewall configuration are not changed. These are preflight limits, not a tested device support matrix.
+Debian/Raspberry Pi OS with a running systemd, Python 3, `apt-get`, at least 450 MB RAM and 2 GiB free storage, sudo/root, port 8484 available, network access for package installation if Docker or OpenSSL are missing. Network and firewall configuration are not changed. These are preflight limits, not a tested device support matrix.
 
 ## Install
 
@@ -41,7 +41,7 @@ On current nodes, Start and Stop apply a Docker restart policy. The Backups tab 
 
 Compare this output on the controller before completing enrollment. Manual IPv4 enrollment is available for networks where mDNS is unavailable.
 
-## Lightweight dashboard in 1.1.5
+## Lightweight dashboard
 
 Overview shows CPU load, memory, disk and uptime. Filter containers by name or state. The browser Back button follows node pages and a page can be opened directly using its URL fragment. The node limits concurrent file downloads and may be resumed with HTTP byte ranges. The home browser lists regular files and directories under `/home` and skips symbolic links and special files.
 
@@ -53,7 +53,7 @@ Check out the intended release tag before running the installer:
 
 ```sh
 git fetch origin --tags
-git switch --detach v1.1.6
+git switch --detach v1.1.8
 sudo python3 scripts/install-node.py --upgrade
 ```
 

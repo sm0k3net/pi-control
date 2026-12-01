@@ -2,7 +2,7 @@
 
 [Русский](USER-GUIDE.ru.md) · [Architecture](ARCHITECTURE.md) · [Installation status](INSTALLATION.md)
 
-The examples assume a working existing deployment. Screen labels are currently Russian. Functions depend on the deployed host and integrations; the source snapshot has not been tested as a complete new installation.
+The examples assume a working existing deployment. Labels follow the selected interface language. Functions depend on the deployed host and integrations; the source snapshot has not been tested as a complete new installation.
 
 ## Overview and system
 
@@ -22,7 +22,7 @@ Example: start Nextcloud and ONLYOFFICE when needed; verify integration, credent
 
 ## Files
 
-The two panes can display configured main-host roots; in supported browsers the second pane may use a local device folder. Select an item before using copy, rename, delete, permissions, ZIP, extract, preview or Telegram. Availability varies by source and destination. Remote SSH node browsing is restricted to its SSH user's home, with a 1 MiB upload and 8 MiB download cap in the main-panel snapshot. Complete remote file management and direct Pi-to-Pi transfer are not implemented.
+The two panes can display configured main-host roots; in supported browsers the second pane may use a local device folder. Select an item before using copy, rename, delete, permissions, ZIP, extract, preview or Telegram. Availability varies by source and destination. Remote SSH node browsing is restricted to its SSH user's home, with a 1 MiB upload and 8 MiB download cap in the main-panel snapshot. For larger transfers, open **Files → Transfer between nodes** and select two enrolled nodes. Choose paths inside their transfer folders. The transfer limit is 128 GiB per file, subject to free space.
 
 Temporary Cloudflare file sharing grants read access to anyone with the link until expiry or stop; test the link and delivery limits and do not share secrets. Browser folder access depends on the browser and permissions.
 
@@ -49,12 +49,12 @@ In **Пароли и секреты**, use KDBX functionality for supported entr
 1. Create a bot using Telegram's BotFather and obtain its token securely.
 2. Start a conversation with the bot or add it to the intended chat; obtain the correct numeric chat ID through a trusted method. Ensure the bot is permitted to post there.
 3. Open **Уведомления**, enter the token and chat ID, enable alerts, save and press the test button. The token stays in host configuration and must not be shared or committed.
-4. Confirm reception. The source checks temperature, disk, available memory, undervoltage and selected expected services, with fixed thresholds and rate limits described in [architecture](ARCHITECTURE.md#telegram). CPU percentage is visible but has no threshold alert in the inspected snapshot.
+4. Confirm reception. The source checks temperature, disk, available memory, undervoltage and selected expected services, with fixed thresholds and rate limits described in [architecture](ARCHITECTURE.md#telegram). Sustained CPU alerts are configured separately for in-panel notifications.
 5. No alert can be delivered while internet, Telegram, the panel or the bot configuration is unavailable. Check the actual deployment and use independent monitoring if continuous coverage matters.
 
 ## Backups and recovery
 
-Choose an external mounted destination, optional rclone remote and schedule where supported; then run a test and independently validate restoration. The snapshot invokes missing host backup helpers and can stop services during a backup. It does not provide a verified end-to-end restore. A copy on the same SD card is not an independent backup; protect backup encryption keys separately.
+In **Settings → Data → Backup**, configure an age public recipient, prepare a USB drive and make the first backup. After verification, choose manual, daily, weekly or on-insert backups. For an off-device copy, select a paired Pi. Keep the private age identity separately. The recovery wizard verifies the set and extracts files into a private staging directory. Review a PostgreSQL dump before importing it separately. See [operations and recovery](OPERATIONS.md#server-maintenance-and-usb-recovery).
 
 ## File selection and quick widgets
 
