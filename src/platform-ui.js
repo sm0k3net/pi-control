@@ -29,7 +29,7 @@
     bell.setAttribute('aria-haspopup','dialog');
     const badge = el('span', '', 'platform-unread');
     badge.hidden = true;
-    bell.append(badge);
+    bell.replaceChildren();bell.insertAdjacentHTML('afterbegin','<svg aria-hidden="true"><use href="#i-bell"></use></svg>');bell.append(badge);
     const anchor = byId('refresh');
     if (anchor && toolbar.contains(anchor)) anchor.before(bell);
     else toolbar.append(bell);

@@ -314,7 +314,8 @@ def pass_rfb(client, remote):
     buffer = bytearray()
     while True:
         if client.pending():
-            readable = [client]
+            readable,_,_ = select.select([remote],[],[],0)
+            readable.append(client)
         else:
             readable,_,_ = select.select([client,remote],[],[],1800)
         if not readable:
@@ -346,6 +347,7 @@ MAC_HTML = '''<!DOCTYPE html>
 <body class="mac-desktop"><header><div><a href="/">Pi Control</a><h1>Общий экран Mac</h1></div>
 <div class="mac-controls"><label>Режим изображения <select id="mac-mode">
 <option value="compat">Совместимость Mac</option><option value="auto">Автоматический</option></select></label>
+<label id="mac-display-row" hidden>Дисплей <select id="mac-display"></select></label>
 <button id="mac-refresh" disabled>Обновить экран</button><p id="mac-status" role="status">Подключаемся по Tailscale…</p></div></header>
 <main id="mac-screen"></main>
 <dialog id="mac-login"><form><h2>Вход на Mac</h2><label id="mac-user-row">Имя пользователя macOS
@@ -378,15 +380,19 @@ class MacRFB extends RFB {
   }
   refreshFrame() {
     if(this._rfbConnectionState!=='connected'||!this._fbWidth||!this._fbHeight)return;
+    this.frameReported=false;
     if(apple&&this._rfbAppleARD)return this._ardRequestFullUpdate(this._fbWidth,this._fbHeight);
     this._sendEncodings();
     RFB.messages.fbUpdateRequest(this._sock,false,0,0,this._fbWidth,this._fbHeight);
   }
-  _framebufferUpdate() {
-    const complete=super._framebufferUpdate();
-    if(complete&&this._fbWidth&&this._fbHeight)this.dispatchEvent(new CustomEvent('mac-frame',{
+  _handleRect() {
+    const encoding=this._FBU.encoding;
+    const complete=super._handleRect();
+    const pixels=encoding>=0&&encoding<1100&&encoding!==1010&&this._FBU.width&&this._FBU.height;
+    if(complete&&pixels&&this._fbWidth&&this._fbHeight&&!this.frameReported){
+      this.frameReported=true;this.dispatchEvent(new CustomEvent('mac-frame',{
       detail:{width:this._fbWidth,height:this._fbHeight}
-    }));
+    }));}
     return complete;
   }
 }
@@ -396,7 +402,7 @@ const status=document.getElementById('mac-status');
 const dialog=document.getElementById('mac-login');
 const form=dialog.querySelector('form');
 const choice=document.getElementById('mac-session-choice');
-let rfb, reason='', waitFrame;
+let rfb, reason='', waitFrame, retried=false;
 const refresh=document.getElementById('mac-refresh');
 const mode=document.getElementById('mac-mode');
 function requestFrame(){
@@ -405,7 +411,10 @@ function requestFrame(){
   status.textContent='Запрашиваем полный кадр…';
   rfb.refreshFrame();
   waitFrame=setTimeout(()=>{
-    status.textContent='Кадр пока не получен. Проверьте, что Mac не спит, или смените режим изображения.';
+    if(apple&&mode.value==='compat'&&!retried){
+      retried=true;mode.value='auto';rfb.ardQualityPreset='adaptive';requestFrame();return;
+    }
+    status.textContent='Mac принял вход, но ещё не передал изображение. Выберите дисплей и нажмите «Обновить экран».';
   },6000);
 }
 if (!ticket || !window.isSecureContext || !crypto.subtle) {
@@ -416,6 +425,18 @@ if (!ticket || !window.isSecureContext || !crypto.subtle) {
   rfb=new MacRFB(document.getElementById('mac-screen'),socket.href,{shared:true,wsProtocols:['binary','pc-'+ticket]});
   rfb.scaleViewport=true;
   if(apple){
+    const displays=document.getElementById('mac-display');
+    rfb.addEventListener('arddisplayinfo',({detail})=>{
+      const list=(detail.displays||[]).filter(d=>Number.isInteger(d.id));
+      displays.replaceChildren(new Option('Все дисплеи','all'),...list.map((d,i)=>
+        new Option((d.main?'Основной дисплей':'Дисплей '+(i+1))+' · '+d.w+' × '+d.h,String(d.id))));
+      displays.value=rfb.ardSelectedDisplay==null?'all':String(rfb.ardSelectedDisplay);
+      document.getElementById('mac-display-row').hidden=list.length<2;
+    });
+    displays.onchange=()=>{
+      rfb.ardSelectedDisplay=displays.value==='all'?null:Number(displays.value);
+      requestFrame();
+    };
     mode.options[0].textContent='Стандартный ARD';
     mode.options[1].textContent='Автокачество ARD';
     rfb.ardQualityPreset='millions';

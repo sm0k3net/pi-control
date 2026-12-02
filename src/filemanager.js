@@ -387,11 +387,19 @@ fmEl('fm-chmod').onclick=()=>{
 };
 function fmMediaSetup(toolbar){
  const panel=document.createElement('details');panel.className='panel fm-media';
- panel.innerHTML='<summary>Подготовка USB и microSD</summary><p>Подключите флешку или microSD через USB-ридер. Для загрузочного носителя скачайте <a href="https://www.raspberrypi.com/software/operating-systems/" target="_blank" rel="noopener noreferrer">образ для вашей модели Raspberry Pi</a> и сохраните его в домашней папке Pi.</p><form><label>Накопитель<select name="disk" required></select></label><label>Действие<select name="operation"><option value="format">Форматировать в ext4</option><option value="image">Записать загрузочный образ</option></select></label><label data-volume>Раздел<select name="volume"></select></label><div data-image hidden><label>Путь от домашней папки<input name="image" placeholder="images/raspios.img.xz"></label><label>SHA-256 распакованного образа (необязательно)<input name="sha256" maxlength="64"></label></div><label>Введите имя USB-диска для подтверждения<input name="confirm" required autocomplete="off"></label><div class="form-actions"><button type="submit" class="button primary">Начать</button><button type="button" class="button secondary" data-refresh>Обновить список</button></div></form><progress aria-label="Подготовка накопителя" hidden></progress><p role="status"></p>';
+ panel.innerHTML='<summary>Подготовка USB и microSD</summary><p>Подключите флешку или microSD через USB-ридер. Для загрузочного носителя скачайте <a href="https://www.raspberrypi.com/software/operating-systems/" target="_blank" rel="noopener noreferrer">образ для вашей модели Raspberry Pi</a> и сохраните его в домашней папке Pi.</p><form><label>Накопитель<select name="disk" required></select></label><label>Действие<select name="operation"><option value="format">Форматировать в ext4</option><option value="image">Записать загрузочный образ</option></select></label><label data-volume>Раздел<select name="volume"></select></label><div data-image hidden><label>Путь от домашней папки<input name="image" placeholder="images/raspios.img.xz"></label><button type="button" class="button secondary small-btn" data-pick-image>Использовать выделенный образ из «Файлы»</button><label>SHA-256 распакованного образа (необязательно)<input name="sha256" maxlength="64"></label></div><label>Введите имя USB-диска для подтверждения<input name="confirm" required autocomplete="off"></label><div class="form-actions"><button type="submit" class="button primary">Начать</button><button type="button" class="button secondary" data-refresh>Обновить список</button></div></form><progress aria-label="Подготовка накопителя" hidden></progress><p role="status"></p>';
  toolbar.before(panel);
  const form=panel.querySelector('form'),fields=form.elements,status=panel.querySelector('[role=status]'),bar=panel.querySelector('progress');
- let disks=[],timer;
- const stages={preparing:'Проверяем накопитель и образ…',formatting:'Форматируем раздел…',writing:'Записываем образ…',verifying:'Читаем и проверяем записанный образ…',complete:'Готово. Накопитель можно извлечь после безопасного отключения.',failed:'Операция завершилась ошибкой'};
+ panel.querySelector('[data-pick-image]').onclick=()=>{
+  const pane=fmCurrent(),items=fmEntries();
+  if(pane.kind!=='remote'||pane.root!=='home'||items.length!==1||items[0].directory||items[0].symlink||!(/\.img(?:\.xz)?$/).test(items[0].name)){
+   status.textContent='Выберите один файл .img или .img.xz в домашней папке Pi.';return;
+  }
+  fields.image.value=fmPath(pane.path,items[0].name);fields.sha256.value='';
+  status.textContent='Выбран образ '+fields.image.value;
+ };
+ let disks=[],timer,revision=0;
+ const stages={checking:'Проверяем содержимое образа…',preparing:'Проверяем накопитель и образ…',formatting:'Форматируем раздел…',writing:'Записываем образ…',verifying:'Читаем и проверяем записанный образ…',complete:'Готово. Накопитель можно извлечь после безопасного отключения.',failed:'Операция завершилась ошибкой'};
  function refreshVolumes(){
   const disk=disks.find(item=>item.id===fields.disk.value);
   fields.volume.replaceChildren(...(disk?.volumes||[]).map(v=>new Option(v.path+' · '+fmSize(v.size),v.path)));
@@ -400,7 +408,8 @@ function fmMediaSetup(toolbar){
  async function load(){
   clearTimeout(timer);
   try{
-   const result=await fmOp('media',{op:'status'});
+   const mine=++revision;
+   const result=await fmOp('media',{op:'status'});if(mine!==revision||!panel.open)return;
    const selected=fields.disk.value,volume=fields.volume.value;
    if(JSON.stringify(result.disks)!==JSON.stringify(disks)){
     disks=result.disks;
@@ -414,7 +423,8 @@ function fmMediaSetup(toolbar){
    if(job.total&&busy){bar.max=job.total;bar.value=job.done;}else bar.removeAttribute('value');
    status.textContent=job.phase?[job.disk,stages[job.phase],job.error].filter(Boolean).join(' · '):
     (disks.length?'Запись образа стирает весь выбранный диск. Форматирование стирает выбранный раздел.':'Подходящий USB-накопитель не найден. Диски, занятые системой или смонтированные вне Pi Control, скрыты.');
-   if(busy)timer=setTimeout(load,1000);
+   if(busy&&job.total)status.textContent+=' · '+Math.floor(100*job.done/job.total)+'% · '+fmSize(job.done)+' / '+fmSize(job.total);
+   if(panel.open)timer=setTimeout(load,busy?1000:5000);
   }catch(error){status.textContent=error.message;form.querySelector('[type=submit]').disabled=true;}
  }
  fields.disk.onchange=refreshVolumes;
@@ -423,7 +433,7 @@ function fmMediaSetup(toolbar){
   panel.querySelector('[data-image]').hidden=!image;panel.querySelector('[data-volume]').hidden=image;
   fields.image.required=image;
  };
- panel.ontoggle=()=>{if(panel.open)load();};
+ panel.ontoggle=()=>{clearTimeout(timer);revision++;if(panel.open)load();};
  panel.querySelector('[data-refresh]').onclick=load;
  form.onsubmit=async event=>{
   event.preventDefault();
