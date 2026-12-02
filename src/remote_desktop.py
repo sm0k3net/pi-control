@@ -35,6 +35,7 @@ def status():
         targets = []
     return {'targets': targets, 'viewers': {'vnc': bool(viewer('vnc')),
                                             'mac': '/pc-novnc/core/rfb.js' in NOVNC_ASSETS or ARD_SCRIPT in NOVNC_ASSETS,
+                                            'browser_vnc': '/pc-novnc/core/rfb.js' in NOVNC_ASSETS,
                                             'rdp': bool(viewer('rdp') and terminal())}}
 
 
@@ -139,7 +140,11 @@ def action(data):
                 raise ValueError('Рабочий стол не найден.')
             if op == 'open':
                 if target['protocol']=='mac':
+                    if data.get('native') is True:
+                        return launch({**target, 'protocol': 'vnc'})
                     return mac_session(target,legacy=data.get('legacy') is True)
+                if target['protocol']=='vnc' and '/pc-novnc/core/rfb.js' in NOVNC_ASSETS:
+                    return mac_session(target,legacy=True)
                 return launch(target)
             if op != 'remove':
                 raise ValueError('Неизвестное действие.')
@@ -203,7 +208,8 @@ def mac_session(target, legacy=False):
             raise ValueError('Слишком много ожидающих сеансов. Повторите через минуту.')
         MAC_TICKETS[ticket] = (now + 60, address)
     return {'url': MAC_PAGE + '#' + urlencode({'ticket':ticket, 'username':target.get('username',''),
-                                                   'engine':'ard' if apple else 'legacy'})}
+                                                   'engine':'ard' if apple else 'legacy',
+                                                   'desktop':'vnc' if target.get('protocol') == 'vnc' else 'mac'})}
 
 
 def mac_get(handler):
@@ -348,7 +354,7 @@ MAC_HTML = '''<!DOCTYPE html>
 <div class="mac-controls"><label>Режим изображения <select id="mac-mode">
 <option value="compat">Совместимость Mac</option><option value="auto">Автоматический</option></select></label>
 <label id="mac-display-row" hidden>Дисплей <select id="mac-display"></select></label>
-<button id="mac-refresh" disabled>Обновить экран</button><p id="mac-status" role="status">Подключаемся по Tailscale…</p></div></header>
+<button id="mac-refresh" disabled>Обновить экран</button><button id="mac-fullscreen" hidden>Во весь экран</button><button id="mac-fit" type="button" aria-pressed="true" disabled>Вписать экран</button><p id="mac-status" role="status">Подключаемся по Tailscale…</p></div></header>
 <main id="mac-screen"></main>
 <dialog id="mac-login"><form><h2>Вход на Mac</h2><label id="mac-user-row">Имя пользователя macOS
 <input name="username" autocomplete="username"></label><label>Пароль Mac<input name="password" type="password" autocomplete="current-password"></label>
@@ -362,6 +368,14 @@ MAC_HTML = '''<!DOCTYPE html>
 MAC_SCRIPT = '''
 const query = new URLSearchParams(location.hash.slice(1));
 const apple=query.get('engine')==='ard';
+const generic=query.get('desktop')==='vnc';
+if(generic){
+  document.title='VNC · Pi Control';
+  document.querySelector('h1').textContent='Удалённый рабочий стол VNC';
+  document.querySelector('#mac-login h2').textContent='Вход в VNC';
+  document.querySelector('#mac-user-row').firstChild.textContent='Имя пользователя';
+  document.querySelector('#mac-login input[name=password]').labels[0].firstChild.textContent='Пароль VNC';
+}
 let RFB;
 try {
   if(apple){
@@ -386,9 +400,9 @@ class MacRFB extends RFB {
     RFB.messages.fbUpdateRequest(this._sock,false,0,0,this._fbWidth,this._fbHeight);
   }
   _handleRect() {
-    const encoding=this._FBU.encoding;
+    const {encoding,width,height}=this._FBU;
     const complete=super._handleRect();
-    const pixels=encoding>=0&&encoding<1100&&encoding!==1010&&this._FBU.width&&this._FBU.height;
+    const pixels=Number.isInteger(encoding)&&encoding>=0&&encoding<1100&&encoding!==1010&&width&&height;
     if(complete&&pixels&&this._fbWidth&&this._fbHeight&&!this.frameReported){
       this.frameReported=true;this.dispatchEvent(new CustomEvent('mac-frame',{
       detail:{width:this._fbWidth,height:this._fbHeight}
@@ -402,20 +416,59 @@ const status=document.getElementById('mac-status');
 const dialog=document.getElementById('mac-login');
 const form=dialog.querySelector('form');
 const choice=document.getElementById('mac-session-choice');
-let rfb, reason='', waitFrame, retried=false;
+let rfb,reason='',watchFrame,frameSize=null,recovery=0;
 const refresh=document.getElementById('mac-refresh');
 const mode=document.getElementById('mac-mode');
-function requestFrame(){
-  if(!rfb)return;
-  clearTimeout(waitFrame);
-  status.textContent='Запрашиваем полный кадр…';
-  rfb.refreshFrame();
-  waitFrame=setTimeout(()=>{
-    if(apple&&mode.value==='compat'&&!retried){
-      retried=true;mode.value='auto';rfb.ardQualityPreset='adaptive';requestFrame();return;
+const fit=document.getElementById('mac-fit');
+const screen=document.getElementById('mac-screen');
+const fullscreen=document.getElementById('mac-fullscreen');
+if(document.fullscreenEnabled){
+  fullscreen.hidden=false;
+  fullscreen.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.body.requestFullscreen();
+  document.addEventListener('fullscreenchange',()=>{
+    fullscreen.textContent=document.fullscreenElement?'Выйти из полноэкранного режима':'Во весь экран';
+  });
+}
+fit.onclick=()=>{
+  rfb.scaleViewport=!rfb.scaleViewport;
+  fit.setAttribute('aria-pressed',String(rfb.scaleViewport));
+  screen.classList.toggle('mac-actual-size',!rfb.scaleViewport);
+};
+const sample=document.createElement('canvas');sample.width=32;sample.height=32;
+const context=sample.getContext('2d',{willReadFrequently:true});
+function hasVisibleImage(){
+  const canvas=screen.querySelector('canvas');
+  if(!context||!canvas?.width||!canvas.height)return false;
+  context.drawImage(canvas,0,0,sample.width,sample.height);
+  const rgba=context.getImageData(0,0,sample.width,sample.height).data;
+  for(let i=0;i<rgba.length;i+=4){
+    if(rgba[i+3]&&(rgba[i]>12||rgba[i+1]>12||rgba[i+2]>12))return true;
+  }
+  return false;
+}
+function watchImage(){
+  clearInterval(watchFrame);
+  const deadline=performance.now()+6500;
+  watchFrame=setInterval(()=>{
+    if(frameSize&&hasVisibleImage()){
+      clearInterval(watchFrame);
+      status.textContent=(generic?'Экран VNC':'Экран Mac')+' · '+frameSize.width+' × '+frameSize.height;
+      return;
     }
-    status.textContent='Mac принял вход, но ещё не передал изображение. Выберите дисплей и нажмите «Обновить экран».';
-  },6000);
+    if(performance.now()<deadline)return;
+    clearInterval(watchFrame);
+    if(apple&&recovery++===0){
+      mode.value='reduced';rfb.ardQualityPreset='thousands';requestFrame();return;
+    }
+    status.textContent=frameSize?'Получен чёрный кадр. Выберите дисплей или другой режим в карточке устройства.':
+      'Вход принят, но изображение не получено. Нажмите «Обновить экран» или смените режим подключения.';
+  },350);
+}
+function requestFrame(){
+  if(!rfb||refresh.disabled)return;
+  frameSize=null;
+  status.textContent='Запрашиваем полный кадр…';
+  rfb.refreshFrame();watchImage();
 }
 if (!ticket || !window.isSecureContext || !crypto.subtle) {
   status.textContent=ticket?'Браузеру нужен доверенный HTTPS-сертификат панели.':'Откройте сеанс заново из Pi Control.';
@@ -424,22 +477,32 @@ if (!ticket || !window.isSecureContext || !crypto.subtle) {
   socket.protocol='wss:';
   rfb=new MacRFB(document.getElementById('mac-screen'),socket.href,{shared:true,wsProtocols:['binary','pc-'+ticket]});
   rfb.scaleViewport=true;
+  if(generic){mode.value='auto';mode.options[0].textContent='Несжатый режим';}
   if(apple){
     const displays=document.getElementById('mac-display');
+    let displayInitialized=false;
     rfb.addEventListener('arddisplayinfo',({detail})=>{
       const list=(detail.displays||[]).filter(d=>Number.isInteger(d.id));
+      if(!displayInitialized&&list.length){
+        displayInitialized=true;
+        if(list.length>1&&rfb.ardSelectedDisplay==null){
+          rfb.ardSelectedDisplay=(list.find(d=>d.main)||list[0]).id;
+        }
+      }
       displays.replaceChildren(new Option('Все дисплеи','all'),...list.map((d,i)=>
         new Option((d.main?'Основной дисплей':'Дисплей '+(i+1))+' · '+d.w+' × '+d.h,String(d.id))));
       displays.value=rfb.ardSelectedDisplay==null?'all':String(rfb.ardSelectedDisplay);
       document.getElementById('mac-display-row').hidden=list.length<2;
     });
     displays.onchange=()=>{
-      rfb.ardSelectedDisplay=displays.value==='all'?null:Number(displays.value);
+      recovery=0;rfb.ardSelectedDisplay=displays.value==='all'?null:Number(displays.value);
       requestFrame();
     };
     mode.options[0].textContent='Стандартный ARD';
     mode.options[1].textContent='Автокачество ARD';
-    rfb.ardQualityPreset='millions';
+    mode.add(new Option('Совместимость · 16 бит','reduced'));
+    mode.value='auto';
+    rfb.ardQualityPreset='adaptive';
     const share=document.getElementById('mac-share-screen'),virtual=document.getElementById('mac-virtual-screen');
     rfb.addEventListener('ardsessionselect',event=>{
       virtual.disabled=!(event.detail.allowedCommands&4);
@@ -464,29 +527,29 @@ if (!ticket || !window.isSecureContext || !crypto.subtle) {
     status.textContent='Mac запрашивает учётные данные.';
   });
   rfb.addEventListener('connect',()=>{
-    refresh.disabled=false;
+    fit.disabled=refresh.disabled=false;
     status.textContent='Вход принят · ждём изображение';
-    waitFrame=setTimeout(requestFrame,2400);
+    watchImage();
   });
   rfb.addEventListener('mac-frame',event=>{
-    clearTimeout(waitFrame);
-    status.textContent='Экран Mac · '+event.detail.width+' × '+event.detail.height;
+    frameSize=event.detail;
   });
   rfb.addEventListener('securityfailure',event=>{
     reason=event.detail.reason||'Mac отклонил вход.';
     status.textContent=reason;
   });
   rfb.addEventListener('disconnect',()=>{
-    clearTimeout(waitFrame);refresh.disabled=true;
+    clearInterval(watchFrame);fit.disabled=refresh.disabled=true;
     if(dialog.open)dialog.close();
     if(choice.open)choice.close();
     form.elements.password.value='';
     status.textContent=reason||'Соединение закрыто. Повторите вход из карточки Mac.';
   });
 }
-refresh.onclick=requestFrame;
+refresh.onclick=()=>{recovery=0;requestFrame();};
 mode.onchange=()=>{
-  if(apple&&rfb)rfb.ardQualityPreset=mode.value==='auto'?'adaptive':'millions';
+  recovery=0;
+  if(apple&&rfb)rfb.ardQualityPreset={auto:'adaptive',compat:'millions',reduced:'thousands'}[mode.value];
   if(!refresh.disabled)requestFrame();
 };
 form.onsubmit=event=>{

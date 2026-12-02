@@ -4,7 +4,7 @@
 
 [Русская версия](README.ru.md) · [Architecture](docs/ARCHITECTURE.md) · [Installation](docs/INSTALLATION.md) · [User guide](docs/USER-GUIDE.md) · [Node installer](docs/NODE-INSTALL.md) · [Source snapshot](src/) · [Project review](docs/PROJECT-REVIEW.md) · [AI diagnostics](docs/AI-DIAGNOSTICS.md)
 
-**Current stable release** — [v1.1.10](https://github.com/sm0k3net/pi-control/releases/tag/v1.1.10) · [Release notes](docs/releases/v1.1.10.md)
+**Current stable release** — [v1.1.11](https://github.com/sm0k3net/pi-control/releases/tag/v1.1.11) · [Release notes](docs/releases/v1.1.11.md)
 
 > **Managed controller updates and a standalone node installer are available.** The controller source still depends on host-specific scripts, container definitions and runtime configuration. Use the installation guide to identify what the release covers.
 

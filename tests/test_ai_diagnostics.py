@@ -50,6 +50,27 @@ class DiagnosticsTest(unittest.TestCase):
         http.assert_called_once()
         local.assert_not_called()
 
+    def test_openrouter_reasoning_exhaustion_is_reported_and_falls_back(self):
+        config = {**CONFIG, 'preferred': 'openrouter'}
+        empty = {'choices': [{'finish_reason': 'length', 'message': {'content': None,
+                                                                    'reasoning': 'internal'}}]}
+        answer = {'choices': [{'message': {'content': [{'type': 'text', 'text': 'Diagnosis'}]}}]}
+        with patch.object(platform, 'diagnostics_http', side_effect=[empty, answer]) as http:
+            result = platform.diagnostics_explain(REPORT, config, KEYS, True, 'English')
+        self.assertEqual(result['answer'], 'Diagnosis')
+        self.assertEqual(result['attempts'], [{'provider': 'openrouter', 'reason': 'output_limit'}])
+        request = http.call_args_list[0]
+        self.assertGreater(request.args[1]['max_tokens'], 700)
+        self.assertEqual(request.args[1]['reasoning'], {'effort': 'low', 'exclude': True})
+        self.assertEqual(request.kwargs['timeout'], 40)
+
+    def test_openrouter_http_200_with_embedded_quota_error(self):
+        config = {**CONFIG, 'preferred': 'openrouter', 'local_model': ''}
+        with patch.object(platform, 'diagnostics_http', return_value={'error': {'code': 429}}):
+            result = platform.diagnostics_explain(REPORT, config, {'openrouter': 'key'}, True, 'English')
+        self.assertEqual(result['attempts'], [{'provider': 'openrouter', 'reason': 'quota'}])
+        self.assertEqual(result['source'], 'rules')
+
     def test_no_cloud_without_opt_in(self):
         with patch.object(platform, 'diagnostics_http') as http, \
              patch.object(platform, 'diagnostics_ollama', return_value=(None, 'resource_guard')):

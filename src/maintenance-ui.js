@@ -505,7 +505,7 @@ piUiReady(() => {
         const item=node('div','','linked-file'),detail=node('div'),actions=node('div','','form-actions');
         detail.append(node('strong',target.name),node('p',target.protocol.toUpperCase()+' · '+target.address+(target.username?' · '+target.username:'')));
         const open=button(label('Подключиться','Connect'),true),remove=button(label('Удалить','Remove'));
-        open.disabled=!data.viewers[target.protocol];
+        open.disabled=!data.viewers[target.protocol]&&!(target.protocol==='vnc'&&data.viewers.browser_vnc);
         if(open.disabled)open.title=label('Клиент не установлен на Pi','Viewer not installed on the Pi');
         const edit=button(label('Изменить','Edit'));
         edit.onclick=()=>{
@@ -514,12 +514,12 @@ piUiReady(() => {
           add.open=true;name.focus();
         };
         actions.append(open,edit,remove);item.append(detail,actions);listing.append(item);
-        function openDesktop(control,legacy=false){
+        function openDesktop(control,legacy=false,native=false){
           const tab=window.open('about:blank','_blank');
           if(tab)tab.opener=null;
           run(control,status,async()=>{
             try{
-              const result=await request(desktopPath,{op:'open',id:target.id,legacy});
+              const result=await request(desktopPath,{op:'open',id:target.id,legacy,native});
               const url=result.url?new URL(result.url,location.origin):new URL('http://'+result.address);
               if(!result.url){
                 url.port=result.port;url.pathname='/vnc.html';url.search='?autoconnect=true&resize=scale';
@@ -534,10 +534,14 @@ piUiReady(() => {
          }
         open.onclick=()=>openDesktop(open);
         if(target.protocol==='mac'){
-          const fallback=button(label('Обычный режим','Standard fallback'));
-          fallback.disabled=open.disabled;
+          const fallback=button(label('Прямой VNC','Direct VNC'));
+          fallback.disabled=!data.viewers.browser_vnc;
           fallback.onclick=()=>openDesktop(fallback,true);
+          const native=button(label('VNC через Raspberry Pi','VNC via Raspberry Pi'));
+          native.disabled=!data.viewers.vnc;
+          native.onclick=()=>openDesktop(native,false,true);
           actions.insertBefore(fallback,remove);
+          actions.insertBefore(native,remove);
         }
         remove.onclick=()=>run(remove,status,async()=>render(await request(desktopPath,{op:'remove',id:target.id})));
       }
@@ -1478,6 +1482,9 @@ piUiReady(()=>{
     credentials:()=>t('ключ отклонён','credentials rejected'),
     quota:()=>t('лимит или квота','rate limit or quota'),
     unavailable:()=>t('нет ответа','no response'),
+    empty:()=>t('модель вернула пустой ответ','model returned no final text'),
+    output_limit:()=>t('модель исчерпала лимит до финального ответа','model hit the output limit before answering'),
+    provider_error:()=>t('провайдер вернул ошибку внутри ответа','provider returned an error inside the response'),
     resource_guard:()=>t('не хватает ресурсов или узел перегружен','low headroom or host busy'),
     model_missing:()=>t('модель не установлена','model not installed')
   };
@@ -1604,7 +1611,9 @@ piUiReady(()=>{
   const dialog=create('dialog','','quick-widget');
   const header=create('header'),title=create('h2');title.id='quick-widget-title';
   dialog.setAttribute('aria-labelledby',title.id);
-  const close=btn(t('Закрыть','Close'));
+  const close=btn('×','button secondary quick-widget-close');
+  close.setAttribute('aria-label',t('Закрыть','Close'));
+  close.title=t('Закрыть','Close');
   const back=btn(t('‹ Виджеты','‹ Widgets'));
   const launch=btn(t('Виджеты','Widgets'),'quick-widget-launcher');
   launch.id='pi-widget-launcher';launch.setAttribute('aria-haspopup','dialog');dock.append(launch);
@@ -1897,6 +1906,27 @@ piUiReady(()=>{
   const [history,conversation]=layout.children;
   layout.classList.add('chat-workspace');
   history.classList.add('chat-history');
+  const historyHeading=history.querySelector('h2');
+  const historyBody=document.createElement('div');historyBody.id='chat-history-content';
+  historyBody.append(get('chat-new'),get('chat-search'),get('chat-list'));
+  historyHeading.after(historyBody);
+  const historyToggle=document.createElement('button');historyToggle.type='button';
+  historyToggle.className='button secondary chat-history-toggle';
+  historyToggle.setAttribute('aria-controls',historyBody.id);
+  historyHeading.after(historyToggle);
+  let expanded=false;
+  const compact=matchMedia('(max-width:760px)');
+  const syncHistory=()=>{
+    historyBody.hidden=compact.matches&&!expanded;
+    historyToggle.setAttribute('aria-expanded',String(!historyBody.hidden));
+    historyToggle.textContent=historyBody.hidden?t('Открыть историю','Show history'):t('Свернуть историю','Hide history');
+  };
+  historyToggle.onclick=()=>{expanded=!expanded;syncHistory();};
+  compact.addEventListener('change',syncHistory);
+  syncHistory();
+  historyBody.addEventListener('click',event=>{
+    if(event.target.closest('#chat-new,.note-item')&&compact.matches){expanded=false;syncHistory();}
+  });
   conversation.classList.add('chat-conversation');
   const provider=get('chat-provider'),model=get('chat-model');
   const settings=document.createElement('details'),summary=document.createElement('summary');
@@ -1906,8 +1936,10 @@ piUiReady(()=>{
   heading.remove();
   conversation.firstElementChild.after(settings);
   function showConnection(){
-    summary.textContent=[t('Подключение','Connection'),provider.selectedOptions[0]?.textContent,
+    const caption=document.createElement('strong');caption.textContent=t('Настройки модели','Model settings');
+    const current=document.createElement('span');current.textContent=[provider.selectedOptions[0]?.textContent,
       model.value.trim()].filter(Boolean).join(' · ');
+    summary.replaceChildren(caption,current);
   }
   provider.addEventListener('change',showConnection);
   model.addEventListener('input',showConnection);
@@ -1930,6 +1962,23 @@ piUiReady(()=>{
     'Write a message or select a conversation from the list.');
   messages.before(empty);
   const update=()=>{
+    for(const message of messages.querySelectorAll('.chat-bubble:not([data-decorated])')){
+      message.dataset.decorated='true';
+      const text=message.textContent;
+      const author=document.createElement('strong');
+      author.textContent=message.classList.contains('user')?t('Вы','You'):t('Ассистент','Assistant');
+      const body=document.createElement('div');body.className='chat-message-text';body.textContent=text;
+      const header=document.createElement('div');header.className='chat-message-meta';header.append(author);
+      if(navigator.clipboard){
+        const copy=document.createElement('button');copy.type='button';copy.textContent=t('Копировать','Copy');
+        copy.onclick=async()=>{
+          try{await navigator.clipboard.writeText(text);copy.textContent=t('Скопировано','Copied');}
+          catch{copy.textContent=t('Копирование недоступно','Copy unavailable');}
+        };
+        header.append(copy);
+      }
+      message.replaceChildren(header,body);
+    }
     empty.hidden=!!messages.childElementCount;messages.hidden=!messages.childElementCount;
     history.inert=send.disabled;
     conversation.setAttribute('aria-busy',String(send.disabled));
