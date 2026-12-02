@@ -4,7 +4,7 @@
 
 [English](README.md) · [Архитектура](docs/ARCHITECTURE.ru.md) · [Установка](docs/INSTALLATION.ru.md) · [Руководство](docs/USER-GUIDE.ru.md) · [Установщик узла](docs/NODE-INSTALL.ru.md) · [Исходный код](src/) · [Ревью и план развития](docs/PROJECT-REVIEW.ru.md) · [ИИ-диагностика](docs/AI-DIAGNOSTICS.ru.md)
 
-**Текущий стабильный релиз** — [v1.1.9](https://github.com/sm0k3net/pi-control/releases/tag/v1.1.9) · [Что изменилось](docs/releases/v1.1.9.md)
+**Текущий стабильный релиз** — [v1.1.10](https://github.com/sm0k3net/pi-control/releases/tag/v1.1.10) · [Что изменилось](docs/releases/v1.1.10.md)
 
 > **Доступны управляемые обновления контроллера и отдельный установщик лёгкого узла.** Для чистой установки контроллера ещё нужны системные скрипты, определения контейнеров и конфигурация устройства. Область действия релиза описана в руководстве по установке.
 

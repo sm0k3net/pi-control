@@ -37,6 +37,7 @@ DIAGNOSTICS_CONFIG = ROOT / 'ai-diagnostics.json'
 DIAGNOSTICS_PROVIDERS = {
     'openrouter': 'https://openrouter.ai/api/v1/chat/completions',
     'deepseek': 'https://api.deepseek.com/chat/completions',
+    'opencode-go': 'https://opencode.ai/inference/go/openai/v1/chat/completions',
     'opencode': 'https://opencode.ai/zen/v1/chat/completions',
 }
 LOCAL_MODELS = {'qwen3:0.6b': 1536, 'qwen3:1.7b': 3072}

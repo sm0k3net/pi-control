@@ -842,6 +842,18 @@ piUiReady(() => {
   }
   const clear=btn('Очистить экран');clear.onclick=()=>selected?.terminal.clear();
   tools.append(clear);
+  if(document.fullscreenEnabled){
+    const expand=btn('На весь экран','button secondary small-btn');
+    const container=stage.parentElement;
+    expand.onclick=async()=>{
+      try{if(document.fullscreenElement===container)await document.exitFullscreen();else await container.requestFullscreen();}
+      catch(error){state.textContent=error.message;}
+    };
+    document.addEventListener('fullscreenchange',()=>{
+      expand.textContent=document.fullscreenElement===container?'Свернуть':'На весь экран';
+      if(selected)requestAnimationFrame(()=>fit(selected));
+    });tools.append(expand);
+  }
   for(const [name,size] of [['A−',-1],['A+',1]]){
     const change=btn(name);
     change.onclick=()=>{
@@ -1413,7 +1425,7 @@ piUiReady(()=>{
   const settings=el('details','','maintenance-wizard');
   settings.append(el('summary',t('Провайдеры и резервная модель','Providers and fallback model')));
   const form=el('form');
-  const providers={openrouter:'OpenRouter',deepseek:'DeepSeek API',opencode:'OpenCode Zen'};
+  const providers={openrouter:'OpenRouter',deepseek:'DeepSeek API',opencode:'OpenCode Zen','opencode-go':'OpenCode Go'};
   const preferred=el('select'),local=el('select');
   for(const [id,name] of Object.entries(providers))preferred.add(new Option(name,id));
   const general=el('div','','maintenance-grid');
@@ -1424,6 +1436,7 @@ piUiReady(()=>{
   for(const [id,name] of Object.entries(providers)){
     const group=el('fieldset');
     const model=el('input'),key=el('input'),clear=el('input');
+    if(id==='opencode-go')model.placeholder='glm-5.3-flash';
     model.maxLength=180;key.maxLength=512;key.type='password';key.autocomplete='new-password';clear.type='checkbox';
     group.append(el('legend',name),field(t('Идентификатор модели','Model ID'),model),field('API key',key),
       field(t('Удалить ключ из диагностики','Remove diagnostics key'),clear));
@@ -1646,9 +1659,10 @@ piUiReady(()=>{
       });
       if(path.length===1)path.push('l2,0');
       line.setAttribute('d',path.join(' '));
+      const values=samples.map(s=>s[metric]);
       const last=samples.at(-1),unit=metric==='temperature'?' °C':'%';
       status.textContent=last?'Последнее значение: '+Math.round(last[metric]*10)/10+unit+' · '+
-        new Date(last.bucket*1000).toLocaleString()+' · измерений: '+samples.length:'История ещё не накопилась за выбранный период.';
+        new Date(last.bucket*1000).toLocaleString()+' · min '+Math.min(...values)+unit+' / max '+Math.max(...values)+unit+' · измерений: '+samples.length:'История ещё не накопилась за выбранный период.';
     }catch(error){if(revision===historyRevision)status.textContent=error.message;}
   }
   range.onchange=series.onchange=historyRefresh.onclick=refreshHistory;
@@ -1819,7 +1833,9 @@ piUiReady(()=>{
       if(key==='vault'?!vaultEnabled():!enabled.has(key))continue;
       const choice=btn('','widget-choice');
       const name=definitions[key]?.name||t('Пароли и секреты','Passwords and secrets');
-      choice.append(create('strong',name),create('small',descriptions[key]));
+      const glyph={system:'activity',wifi:'wifi',vpn:'shield',files:'hard',vault:'lock'}[key];
+      const symbol=create('span','','widget-glyph');symbol.innerHTML=icon(glyph);
+      choice.append(symbol,create('strong',name),create('small',descriptions[key]));
       choice.onclick=()=>{
         if(key==='vault'){
           dialog.addEventListener('close',()=>get('pi-vault-launcher').click(),{once:true});dialog.close();
@@ -1921,4 +1937,44 @@ piUiReady(()=>{
   const observer=new MutationObserver(update);
   observer.observe(messages,{childList:true});observer.observe(send,{attributes:true,attributeFilter:['disabled']});
   update();
+});
+
+piUiReady(()=>{
+  const refresh=document.getElementById('refresh');
+  if(refresh)refresh.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 8a7.5 7.5 0 0 1 12-2l2.5 3M4 15l2.5 3a7.5 7.5 0 0 0 12-2"/></svg>';
+  const settings=document.querySelector('.topbar [data-go="settings"]');
+  if(settings){settings.innerHTML=icon('settings');settings.title=settings.getAttribute('aria-label');}
+  const input=document.getElementById('chat-input'),selector=document.getElementById('chat-provider');
+  if(input&&selector){
+    // Keep the unsent draft only in this tab and discard it when the session ends.
+    let draft='';
+    input.addEventListener('input',()=>{draft=input.value;});
+    const app=document.getElementById('app');
+    new MutationObserver(()=>{if(app.classList.contains('hidden')){draft='';input.value='';}}).observe(app,{attributes:true,attributeFilter:['class']});
+    document.getElementById('chat-new').addEventListener('click',()=>{draft='';});
+    const send=document.getElementById('chat-send'),status=document.getElementById('chat-status');
+    new MutationObserver(()=>{
+      if(!send.disabled&&!input.value&&draft&&status.textContent){input.value=draft;input.focus();}
+      if(!send.disabled&&!status.textContent)draft='';
+    }).observe(send,{attributes:true,attributeFilter:['disabled']});
+  }
+});
+
+piUiReady(()=>{
+  const shortcuts=document.getElementById('settings-shortcuts');
+  if(!shortcuts||shortcuts.closest('.panel')?.querySelector('input[type=search]'))return;
+  const search=document.createElement('input');search.type='search';
+  search.placeholder=document.documentElement.lang==='en'?'Find a settings section':'Найти раздел настроек';
+  search.setAttribute('aria-label',search.placeholder);
+  shortcuts.before(search);
+  search.oninput=()=>{
+    const query=search.value.trim().toLocaleLowerCase();
+    for(const button of shortcuts.querySelectorAll('button')){
+      button.hidden=!button.textContent.toLocaleLowerCase().includes(query);
+    }
+  };
+  search.onkeydown=event=>{
+    if(event.key==='Enter')shortcuts.querySelector('button:not([hidden])')?.click();
+    if(event.key==='Escape'){search.value='';search.oninput();}
+  };
 });

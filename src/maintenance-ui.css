@@ -274,3 +274,29 @@ body { -webkit-tap-highlight-color:#25825e24; }
 .platform-inbox .panel-title {justify-content:flex-start;flex-wrap:wrap}
 .platform-inbox .panel-title>div {flex:1}
 @media(max-width:760px){#page-chat .chat-workspace {grid-template-columns:1fr}.chat-history #chat-list {max-height:11rem}}
+
+.top-actions :is(.avatar,.platform-bell,.icon-button){display:inline-grid;place-items:center;width:38px;height:38px;border-radius:11px;background:var(--paper);color:var(--forest);border:1px solid var(--line)}
+.top-actions svg,.widget-glyph svg{display:block;width:19px;height:19px}
+.widget-choice{grid-template-columns:auto minmax(0,1fr) auto;column-gap:12px;align-items:center;min-height:62px}
+.widget-choice .widget-glyph{grid-row:1/3;grid-column:1;background:var(--bg);padding:9px;border-radius:10px;color:var(--forest)}
+.widget-choice strong,.widget-choice small{grid-column:2}
+.widget-choice::after{grid-column:3}
+.quick-widget-body>.widget-choices{gap:8px}
+.fm-media form{align-items:end}
+.fm-media [data-image]:not([hidden]){grid-column:1/-1;display:grid;gap:8px;padding:12px;border-inline-start:3px solid var(--forest);background:var(--bg)}
+.fm-media [data-pick-image]{justify-self:start}
+.fm-pane .fm-list:focus-within{outline:1px solid var(--line);outline-offset:2px}
+#page-system .metric,#page-settings .panel,.chat-connection,.fm-pane{border-radius:14px}
+#settings-shortcuts{display:flex;gap:6px;flex-wrap:wrap}
+#settings-shortcuts button:focus-visible,.widget-choice:focus-visible,.top-actions button:focus-visible{outline:2px solid var(--forest);outline-offset:3px}
+:fullscreen:has(.terminal-workbench){display:flex;flex-direction:column;padding:12px;background:var(--paper);overflow:auto}
+:fullscreen>.terminal-workbench{flex:1;min-height:0}
+.mac-controls [hidden]{display:none}
+@media(prefers-reduced-motion:no-preference){
+ .quick-widget[open],.fm-media[open]>form,.chat-connection[open]>label{animation:panel-enter .16s ease-out}
+ .widget-choice,.fm-pane,.top-actions button{transition:background-color .14s,border-color .14s,box-shadow .14s}
+ @keyframes panel-enter{from{opacity:.45;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+}
+#settings-shortcuts [hidden]{display:none}
+#settings-shortcuts{margin-top:10px}
+#page-settings .panel h2[id]{scroll-margin-top:88px}

@@ -4,7 +4,7 @@ Open **System → Device diagnostics**. Threshold rules report high load, low av
 
 ## Provider order
 
-Choose a first cloud provider. Pi Control then tries the remaining configured services in the order OpenRouter, DeepSeek API, OpenCode Zen. Blank model IDs disable a service. External inference requires selecting Cloud providers → Ollama for the current page. Provider requests include only CPU core count and load average, memory, temperature, root disk usage, uptime and rule IDs.
+Choose a first cloud provider. Pi Control then tries the remaining configured services in the order OpenRouter, DeepSeek API, OpenCode Go, OpenCode Zen. Blank model IDs disable a service. External inference requires selecting Cloud providers → Ollama for the current page. Provider requests include only CPU core count and load average, memory, temperature, root disk usage, uptime and rule IDs.
 
 | Provider | Configuration |
 | --- | --- |
@@ -18,3 +18,5 @@ If cloud access is declined or fails, Pi Control attempts the selected local mod
 Keys are retained in a mode-0600 controller configuration file. Standard HTTPS certificate checks apply to cloud calls. The diagnostic request carries no shell, MCP or other model tools. No model response is executed.
 
 [OpenRouter API](https://openrouter.ai/docs/api/reference/overview) · [DeepSeek API](https://api-docs.deepseek.com/) · [OpenCode Zen](https://opencode.ai/docs/zen/) · [Ollama API](https://docs.ollama.com/api)
+
+**OpenCode Go** has its own API key and model field. Select it as the first provider, enter a Go model such as `glm-5.3-flash`, save and choose **Cloud providers → Ollama** to request an explanation. [Go model catalog](https://opencode.ai/docs/console/go)

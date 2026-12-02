@@ -593,6 +593,7 @@ def media_image_write(source, device, capacity, expected):
             if total > capacity:
                 raise ValueError('Образ больше накопителя.')
             digest.update(chunk)
+            media_update(phase='checking', done=total, total=size or 0)
         if not total or (expected and expected != digest.hexdigest()):
             raise ValueError('Образ пуст или его SHA-256 не совпадает.')
         image.seek(0)

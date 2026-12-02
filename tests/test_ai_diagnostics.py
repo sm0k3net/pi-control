@@ -30,12 +30,12 @@ KEYS = dict.fromkeys(platform.DIAGNOSTICS_PROVIDERS, 'test-key')
 class DiagnosticsTest(unittest.TestCase):
     def test_external_first_then_local_with_precise_attempts(self):
         failed = urllib.error.HTTPError('https://example.invalid', 429, 'limit', {}, None)
-        with patch.object(platform, 'diagnostics_http', side_effect=[failed, OSError(), TimeoutError()]) as http, \
+        with patch.object(platform, 'diagnostics_http', side_effect=[failed, OSError(), TimeoutError(), TimeoutError()]) as http, \
              patch.object(platform, 'diagnostics_ollama', return_value=('Test answer', 'ok')) as local:
             result = platform.diagnostics_explain(REPORT, CONFIG, KEYS, True, 'English')
         self.assertEqual(result['source'], 'ollama')
         self.assertEqual([call.args[0] for call in http.call_args_list],
-                         [platform.DIAGNOSTICS_PROVIDERS[key] for key in ('deepseek', 'openrouter', 'opencode')])
+                         [platform.DIAGNOSTICS_PROVIDERS[key] for key in ('deepseek', 'openrouter', 'opencode-go', 'opencode')])
         self.assertEqual(result['attempts'][0], {'provider': 'deepseek', 'reason': 'quota'})
         self.assertEqual(json.loads(local.call_args.args[1][1]['content']), REPORT)
         self.assertNotIn('tools', http.call_args.args[1])
