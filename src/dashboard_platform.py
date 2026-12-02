@@ -153,6 +153,9 @@ def diagnostics_http(url, payload=None, key='', timeout=10):
 def diagnostics_text(result, local=False):
     message = result['message'] if local else result['choices'][0]['message']
     text = message.get('content')
+    if isinstance(text, list):
+        text = '\n'.join(part['text'] for part in text if isinstance(part, dict)
+                         and part.get('type') == 'text' and isinstance(part.get('text'), str))
     if message.get('tool_calls') or not isinstance(text, str) or not text.strip():
         raise ValueError('No diagnostic explanation.')
     return text.strip()[:5000]
@@ -197,7 +200,25 @@ def diagnostics_explain(report, config, keys, cloud, language):
                 payload = {'model': model, 'messages': messages, 'stream': False, 'max_tokens': 700}
                 if provider == 'deepseek':
                     payload['thinking'] = {'type': 'disabled'}
-                answer = diagnostics_text(diagnostics_http(DIAGNOSTICS_PROVIDERS[provider], payload, key))
+                timeout = 10
+                if provider == 'openrouter':
+                    payload.update(max_tokens=3000, reasoning={'effort': 'low', 'exclude': True})
+                    timeout = 40
+                reply = diagnostics_http(DIAGNOSTICS_PROVIDERS[provider], payload, key, timeout=timeout)
+                if isinstance(reply.get('error'), dict):
+                    code = reply['error'].get('code')
+                    reason = {401: 'credentials', 402: 'quota', 403: 'credentials',
+                              429: 'quota'}.get(code, 'provider_error') if isinstance(code, int) else 'provider_error'
+                    attempts.append({'provider': provider, 'reason': reason})
+                    continue
+                try:
+                    answer = diagnostics_text(reply)
+                except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                    choices = reply.get('choices')
+                    choice = choices[0] if isinstance(choices, list) and choices else None
+                    reason = 'output_limit' if isinstance(choice, dict) and choice.get('finish_reason') == 'length' else 'empty'
+                    attempts.append({'provider': provider, 'reason': reason})
+                    continue
                 return {'source': provider, 'model': model, 'answer': answer, 'attempts': attempts}
             except urllib.error.HTTPError as error:
                 attempts.append({'provider': provider, 'reason': {401: 'credentials', 402: 'quota',
