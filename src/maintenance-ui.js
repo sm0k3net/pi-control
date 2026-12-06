@@ -911,7 +911,27 @@ piUiReady(() => {
   const serviceDescription=make('p',t('Разрешения и привязки продолжают работать при закрытом KDBX.',
     'Service grants and bindings stay active when KDBX is locked.'),'fine-print');
   const serviceRows=make('div');
-  secretView.append(serviceHeading,serviceDescription,serviceRows);
+  const serviceFilter=make('input');serviceFilter.type='search';
+  serviceFilter.placeholder=t('Найти по названию, логину или узлу','Find by name, username or node');
+  serviceFilter.setAttribute('aria-label',serviceFilter.placeholder);
+  const scopeFilter=make('select');scopeFilter.setAttribute('aria-label',t('Область доступа','Access scope'));
+  for(const [value,name] of [['',t('Все разрешения','All grants')],['ssh','SSH'],['nodes',t('Узлы Pi','Pi nodes')],['ai',t('ИИ-сервисы','AI services')]])scopeFilter.add(new Option(name,value));
+  const reload=button(t('Обновить','Refresh')), filters=make('div','','pi-work-controls');
+  const matches=make('small','','fine-print');matches.setAttribute('role','status');
+  filters.append(serviceFilter,scopeFilter,reload);
+  secretView.append(serviceHeading,serviceDescription,filters,matches,serviceRows);
+  function filterCatalog(){
+    const rows=[...serviceRows.querySelectorAll('.vault-service-row')];
+    const term=serviceFilter.value.trim().toLocaleLowerCase();
+    const visible=rows.filter(row=>{
+      row.hidden=!row.textContent.toLocaleLowerCase().includes(term)||
+        (!!scopeFilter.value&&!row.dataset.scopes.split(' ').includes(scopeFilter.value));
+      return !row.hidden;
+    });
+    matches.textContent=rows.length?t('Показано ','Showing ')+visible.length+' / '+rows.length:'';
+  }
+  serviceFilter.oninput=scopeFilter.onchange=filterCatalog;
+  reload.onclick=()=>loadServiceCatalog();
   let view='entries';
   function switchView(value){
     view=value;
@@ -931,6 +951,7 @@ piUiReady(() => {
     try{
       const data=await api('/api/platform/vault-tools');
       serviceRows.replaceChildren();
+      if(!data.available){matches.textContent='';serviceRows.append(make('p',t('Сервисное хранилище недоступно.','Service vault unavailable.')));return;}
       if(!data.entries.length)serviceRows.append(make('p',t('Сервисных секретов пока нет. Создайте секрет из записи в KDBX.',
         'No service secrets yet. Create one from a KDBX entry.')));
       const scopes={nodes:t('Узлы Pi','Pi nodes'),ssh:'SSH',ai:t('ИИ-сервисы','AI services')};
@@ -938,8 +959,9 @@ piUiReady(() => {
         const row=make('div','','vault-service-row'),left=make('div'),right=make('div','','vault-scope-list');
         left.append(make('strong',item.title),make('small',[item.username,...(item.nodes||[])].filter(Boolean).join(' · ')));
         for(const scope of item.scopes)right.append(make('span',scopes[scope]||scope));
-        row.append(left,right);serviceRows.append(row);
+        row.dataset.scopes=item.scopes.join(' ');row.append(left,right);serviceRows.append(row);
       }
+      filterCatalog();
     }catch(error){serviceRows.replaceChildren(make('p',error.message));}
   }
   passwords.setAttribute('aria-pressed','true');
@@ -1464,6 +1486,10 @@ piUiReady(()=>{
   const mode=el('select');
   mode.add(new Option(t('Только локальные источники','Local sources only'),'local'));
   mode.add(new Option(t('Внешние провайдеры → Ollama','Cloud providers → Ollama'),'cloud'));
+  const focus=el('select');
+  focus.add(new Option(t('Состояние устройства','Device health'),'device'));
+  focus.add(new Option(t('Использование хранилища','Storage usage'),'storage'));
+  focus.id='diagnostics-focus';
   const permission=field(t('Источник объяснения','Explanation source'),mode);
   const privacy=el('p',t('Внешним сервисам передаются только числовые показатели и коды сработавших правил.',
     'Cloud requests carry numerical measurements and threshold IDs only.'),'fine-print');
@@ -1472,7 +1498,7 @@ piUiReady(()=>{
   const sample=el('button',t('Обновить снимок','Refresh readings'),'button secondary');
   const start=el('button',t('Получить объяснение','Get explanation'),'button primary');
   sample.type=start.type='button';start.disabled=true;actions.append(sample,start);
-  const commandBar=el('div','','ai-health-command');commandBar.append(permission,actions);
+  const commandBar=el('div','','ai-health-command');commandBar.append(field(t('Что анализировать','Analysis scope'),focus),permission,actions);
   panel.append(healthHeader,measurements,timestamp,observations,commandBar,privacy,notes,resultBox,settings);
   const heading=system.querySelector('.page-intro');
   if(heading)heading.after(panel);else system.prepend(panel);
@@ -1559,7 +1585,7 @@ piUiReady(()=>{
     if(busy)return;
     busy=true;sample.disabled=start.disabled=true;resultBox.hidden=true;mode.disabled=true;
     try{
-      const job=await post({op:'start',cloud:mode.value==='cloud',language:document.documentElement.lang});
+      const job=await post({op:'start',focus:focus.value,cloud:mode.value==='cloud',language:document.documentElement.lang});
       report(job);
       notes.textContent=t('Получаем объяснение. Локальная модель может отвечать около минуты.',
         'Getting an explanation. The local model can take about a minute.');
@@ -1637,7 +1663,7 @@ piUiReady(()=>{
   const range=create('select'),series=create('select');
   range.setAttribute('aria-label','Период мониторинга');
   series.setAttribute('aria-label','Показатель мониторинга');
-  for(const [name,value] of [['1 час','1'],['24 часа','24'],['7 дней','168']])range.add(new Option(name,value));
+  for(const [name,value] of [['1 час','1'],['24 часа','24'],['7 дней','168'],[t('30 дней','30 days'),'720'],[t('90 дней','90 days'),'2160']])range.add(new Option(name,value));
   range.value='24';
   for(const [name,value] of [['CPU','cpu'],['Температура','temperature'],['Диск','disk']])series.add(new Option(name,value));
   const historyRefresh=btn('Обновить');
@@ -1650,14 +1676,19 @@ piUiReady(()=>{
   line.setAttribute('fill','none');line.setAttribute('stroke','currentColor');line.setAttribute('stroke-width','2');
   graph.append(line);
   const status=create('p','','fine-print');status.setAttribute('role','status');history.append(graph,status);
+  const axis=create('div','','pi-time-axis');const firstTick=create('span'),lastTick=create('span');
+  axis.append(firstTick,lastTick);graph.after(axis);
   get('system-metrics')?.after(history);
   let historyRevision=0;
   async function refreshHistory(){
     const revision=++historyRevision,hours=Number(range.value),metric=series.value;
-    status.textContent='Загружаем историю…';line.removeAttribute('d');
+    status.textContent=t('Загружаем историю…','Loading history…');line.removeAttribute('d');firstTick.textContent=lastTick.textContent='';
     try{
       const data=await api('/api/platform/ai-diagnostics',{method:'POST',body:JSON.stringify({op:'history',hours})});
       if(revision!==historyRevision)return;
+      const tick=seconds=>new Intl.DateTimeFormat(document.documentElement.lang,hours<=24?
+        {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}:{day:'numeric',month:'short'}).format(seconds*1000);
+      firstTick.textContent=tick(data.start);lastTick.textContent=tick(data.end);
       const samples=data.samples.filter(item=>Number.isFinite(item[metric]));
       let previous=-Infinity;
       const path=samples.map(sample=>{
@@ -1670,8 +1701,15 @@ piUiReady(()=>{
       line.setAttribute('d',path.join(' '));
       const values=samples.map(s=>s[metric]);
       const last=samples.at(-1),unit=metric==='temperature'?' °C':'%';
-      status.textContent=last?'Последнее значение: '+Math.round(last[metric]*10)/10+unit+' · '+
-        new Date(last.bucket*1000).toLocaleString()+' · min '+Math.min(...values)+unit+' / max '+Math.max(...values)+unit+' · измерений: '+samples.length:'История ещё не накопилась за выбранный период.';
+      const readings=samples.reduce((n,s)=>n+(s.readings||1),0);
+      const average=values.length?values.reduce((sum,v,i)=>sum+v*(samples[i].readings||1),0)/readings:0;
+      status.textContent=last?[
+        t('Среднее за период','Period average')+' '+average.toFixed(1)+unit,
+        t('Диапазон на графике','Chart range')+' '+Math.min(...values).toFixed(1)+'–'+Math.max(...values).toFixed(1)+unit,
+        t('Замеров','Readings')+' '+readings,
+        new Date(samples[0].bucket*1000).toLocaleDateString()+' — '+new Date(last.bucket*1000).toLocaleDateString()
+      ].join(' · '):t('За выбранный период замеров пока нет.','No readings in this period yet.');
+
     }catch(error){if(revision===historyRevision)status.textContent=error.message;}
   }
   range.onchange=series.onchange=historyRefresh.onclick=refreshHistory;
@@ -2026,4 +2064,115 @@ piUiReady(()=>{
     if(event.key==='Enter')shortcuts.querySelector('button:not([hidden])')?.click();
     if(event.key==='Escape'){search.value='';search.oninput();}
   };
+});
+
+piUiReady(()=>{
+  const get=id=>document.getElementById(id);
+  const t=(ru,en)=>document.documentElement.lang==='en'?en:ru;
+  const el=(tag,text='',cls='')=>{
+    const node=document.createElement(tag);node.textContent=text;node.className=cls;return node;
+  };
+  const button=text=>{const b=el('button',text,'button secondary small-btn');b.type='button';return b;};
+  const post=(endpoint,data)=>api('/api/platform/'+endpoint,{method:'POST',body:JSON.stringify(data)});
+  const bytes=n=>new Intl.NumberFormat(document.documentElement.lang,{maximumFractionDigits:1}).format(
+    n>=1073741824?n/1073741824:n>=1048576?n/1048576:n>=1024?n/1024:n)+(n>=1073741824?' GiB':n>=1048576?' MiB':n>=1024?' KiB':' B');
+
+  function storage(){
+    const scan=get('disk-scan'),status=get('disk-message'),list=get('disk-table');
+    if(!scan||!list||!status)return;
+    get('disk-chart').hidden=true;
+    const mode=el('select');
+    mode.setAttribute('aria-label',t('Представление','View'));
+    for(const [id,label] of [
+      ['tree',t('Структура папок','Folder tree')],['folders',t('Крупнейшие папки','Largest folders')],
+      ['files',t('Крупнейшие файлы','Largest files')],['workspaces',t('Рабочие папки DeepSeek Harness','DeepSeek Harness workspaces')],['harness',t('DeepSeek Harness · папки','DeepSeek Harness · folders')],
+      ['harness_files',t('DeepSeek Harness · файлы','DeepSeek Harness · files')]])mode.add(new Option(label,id));
+    const up=button(t('↑ Выше','↑ Parent')),ai=button(t('Объяснить с ИИ','Explain with AI'));
+    const controls=el('div','','pi-work-controls'),location=el('code','','pi-storage-location');
+    controls.append(mode,up,ai);list.before(controls,location);
+    const prev=button(t('← Назад','← Previous')),next=button(t('Далее →','Next →'));
+    const pager=el('div','','pi-work-controls');pager.append(prev,next);list.after(pager);
+    let path='/',offset=0,timer,revision=0;
+    async function refresh(op='status'){
+      clearTimeout(timer);
+      const version=++revision;
+      scan.disabled=true;
+      try{
+        const result=await post('storage',{op,view:mode.value,path,offset});
+        if(version!==revision)return;
+        scan.disabled=result.running;
+        status.textContent=[result.running?t('Идёт измерение · обработано ','Measuring · entries processed ')+result.count:
+          result.time?t('Измерено ','Measured ')+new Date(result.time*1000).toLocaleString():
+          t('Нажмите «Измерить», чтобы построить индекс.','Select Measure to build the index.'),
+          result.error,result.skipped?t('Пропущено объектов: ','Skipped entries: ')+result.skipped:''].filter(Boolean).join(' · ');
+        location.textContent=mode.value==='tree'?path:'';
+        up.hidden=mode.value!=='tree'||path==='/';ai.disabled=!result.time;
+        list.replaceChildren();
+        for(const item of result.rows){
+          const row=el('div','','pi-size-row');
+          const label=item.folder?button(item.path):el('span',item.path);
+          if(item.folder)label.onclick=()=>{path=item.path;mode.value='tree';offset=0;refresh();};
+          const bar=el('progress');bar.max=result.rows[0].size||1;bar.value=item.size;bar.setAttribute('aria-hidden','true');
+          row.append(label,bar,el('strong',bytes(item.size)));list.append(row);
+        }
+        if(!result.rows.length&&result.time)list.append(el('p',t('В этом представлении объектов нет.','No entries in this view.'),'fine-print'));
+        prev.disabled=offset===0;next.disabled=!result.more;pager.hidden=!offset&&!result.more;
+        if(result.running)timer=setTimeout(()=>refresh(),2000);
+      }catch(error){if(version===revision){status.textContent=error.message;scan.disabled=false;}}
+    }
+    mode.onchange=()=>{path='/';offset=0;refresh();};
+    up.onclick=()=>{path=path.slice(0,path.lastIndexOf('/'))||'/';offset=0;refresh();};
+    prev.onclick=()=>{offset=Math.max(0,offset-50);refresh();};next.onclick=()=>{offset+=50;refresh();};
+    ai.onclick=()=>{const focus=get('diagnostics-focus');if(focus){focus.value='storage';focus.scrollIntoView({block:'center'});focus.focus();}};
+    scan.onclick=()=>refresh('scan');
+    diskPoll=()=>refresh();
+    if(get('page-system').classList.contains('active'))refresh();
+  }
+
+  function github(){
+    const toolbar=document.querySelector('#page-files .fm-toolbar');if(!toolbar)return;
+    const box=el('details','','panel pi-github');
+    box.append(el('summary',t('GitHub · рабочие копии','GitHub · working copies')));
+    const repo=el('input'),token=el('input'),message=el('input');
+    repo.placeholder='owner/repository';token.type='password';token.autocomplete='off';
+    message.maxLength=240;message.placeholder=t('Сообщение коммита','Commit message');
+    const field=(title,input)=>{const label=el('label',title);label.append(input);return label;};
+    const fields=el('div','','pi-work-fields');
+    fields.append(field(t('Репозиторий','Repository'),repo),field(t('Токен GitHub','GitHub token'),token));
+    const note=el('p',t('Копии находятся в домашней папке GitHub. Токен нужен для записи и приватных репозиториев.','Copies live in your home GitHub folder. A token is required for private repositories and pushes.'),'fine-print');
+    const controls=el('div','','pi-work-controls'),clone=button(t('Подключить','Clone')),check=button(t('Состояние','Status'));
+    const pull=button('Pull'),push=button('Push'),open=button(t('Открыть папку','Open folder'));
+    controls.append(clone,check,open,pull,push);
+    const status=el('p','','fine-print'),preview=el('pre','','pi-git-preview');status.setAttribute('role','status');
+    box.append(fields,note,controls,status,preview,field(t('Коммит для Push','Commit for push'),message));toolbar.after(box);
+    let state=null,busy=false;
+    function enable(){
+      for(const b of [clone,check])b.disabled=busy;
+      open.disabled=busy||!state;pull.disabled=busy||!state||!!state.count;
+      push.disabled=busy||!state||state.count>200||(state.count>0&&!message.value.trim());
+    }
+    function clear(){state=null;preview.textContent=status.textContent='';enable();}
+    repo.oninput=clear;message.oninput=enable;
+    async function action(op){
+      if(busy)return;
+      if(op==='push'&&!confirm(t('Отправить изменения в ','Push changes to ')+repo.value+' ('+state.branch+')?'))return;
+      busy=true;repo.disabled=token.disabled=true;enable();status.textContent=t('Выполняется…','Working…');
+      try{
+        const result=await post('github',{op,repository:repo.value.trim(),token:token.value,preview:state?.preview,message:message.value});
+        state=result;preview.textContent=result.changes.join('\n');
+        status.textContent=result.path+' · '+result.branch+' · '+t('Изменений: ','Changes: ')+result.count+
+          (result.count>200?t(' · показаны первые 200',' · showing first 200'):'');
+        if(op==='push')message.value='';
+      }catch(error){state=null;preview.textContent='';status.textContent=error.message;}
+      finally{busy=false;repo.disabled=token.disabled=false;enable();}
+    }
+    clone.onclick=()=>action('clone');check.onclick=()=>action('status');pull.onclick=()=>action('pull');push.onclick=()=>action('push');
+    open.onclick=()=>{const side=fm.active,p=fm[side];p.kind='remote';p.root='home';p.path=state.path;
+      get('fm-root-'+side).value='home';fmLoad(side);};
+    box.addEventListener('toggle',()=>{if(!box.open)token.value='';});
+    const app=get('app');new MutationObserver(()=>{if(app.classList.contains('hidden')){token.value='';box.open=false;clear();}})
+      .observe(app,{attributes:true,attributeFilter:['class']});
+    enable();
+  }
+  storage();github();
 });

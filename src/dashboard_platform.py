@@ -187,6 +187,9 @@ def diagnostics_explain(report, config, keys, cloud, language):
                  'Give a concise plain-text answer. Do not claim a diagnosis without evidence. '
                  'Suggest read-only checks in natural language. Do not output shell commands.'},
                 {'role': 'user', 'content': json.dumps(report, ensure_ascii=False)}]
+    if 'storage_bytes' in report:
+        messages[0]['content'] += (' Focus on disk allocation, including DeepSeek Harness workspaces. '
+                                   'Distinguish aggregate folder sizes from individual files. Never recommend deleting unreviewed data.')
     attempts = []
     preferred = config.get('preferred')
     ordered = sorted(DIAGNOSTICS_PROVIDERS, key=lambda name: name != preferred)
@@ -260,6 +263,8 @@ def diagnostics_action(owner, data):
             raise ValueError('Подождите несколько секунд перед повторным запросом.')
         config, keys = diagnostics_config()
         report = diagnostics_snapshot()
+        if data.get('focus') == 'storage':
+            report['storage_bytes'] = storage_ai_summary()
         job_id = secrets.token_urlsafe(16)
         DIAGNOSTICS_JOB.clear()
         DIAGNOSTICS_JOB.update(id=job_id, owner=owner, created=time.monotonic(), state='running', **report)
@@ -311,7 +316,7 @@ def post(handler, data):
     if not handler.authenticated():
         return handler.respond(401, {'error': 'Требуется вход'})
     try:
-        result = {DIAGNOSTICS_PATH: lambda d: diagnostics_action(
+        result = {STORAGE_PATH: storage_action, '/api/platform/github': github_action, DIAGNOSTICS_PATH: lambda d: diagnostics_action(
                       hashlib.sha256(handler.headers.get('Cookie', '').encode()).digest(), d),
                   '/api/platform/backup': usb_backup.action,
                   '/api/platform/events': platform_events.action,
@@ -448,3 +453,255 @@ if __name__ == '__main__':
         service_boot(bootstrap='--initialize-services' in sys.argv)
     else:
         sample()
+
+# The index is replaced atomically so the previous measurement remains browsable during a scan.
+import sqlite3
+import stat
+from contextlib import closing
+
+STORAGE_DB = ROOT / 'storage-index.sqlite3'
+STORAGE_LOCK = threading.Lock()
+STORAGE_STATE = {'running': False, 'count': 0, 'error': ''}
+STORAGE_PATH = '/api/platform/storage'
+POST.add(STORAGE_PATH)
+
+
+def storage_build(base, database, excluded, progress):
+    root = str(base)
+    device = base.stat().st_dev
+    links = set()
+    count = skipped = 0
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript("""
+            PRAGMA journal_mode=OFF;
+            CREATE TABLE items(path TEXT PRIMARY KEY,parent TEXT,folder INTEGER,size INTEGER,harness INTEGER);
+            CREATE TABLE summary(scanned INTEGER,skipped INTEGER);
+        """)
+
+        def visit(fd, path, harness):
+            nonlocal count, skipped
+            size = os.fstat(fd).st_blocks * 512
+            with os.scandir(fd) as entries:
+                for item in entries:
+                    child = os.path.join(path, item.name)
+                    if child in excluded:
+                        continue
+                    try:
+                        child.encode('utf-8')
+                        info = item.stat(follow_symlinks=False)
+                        if info.st_dev != device:
+                            continue
+                        folder = stat.S_ISDIR(info.st_mode)
+                        group = harness or (folder and item.name.lower() in ('deepseek-harness', '.deepseek-harness', '.dsh'))
+                        if folder:
+                            sub = os.open(item.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=fd)
+                            try:
+                                used = visit(sub, child, group)
+                            finally:
+                                os.close(sub)
+                        else:
+                            used = info.st_blocks * 512
+                            if info.st_nlink > 1:
+                                key = (info.st_dev, info.st_ino)
+                                if key in links:
+                                    used = 0
+                                links.add(key)
+                        db.execute('INSERT INTO items VALUES(?,?,?,?,?)', (child, path, folder, used, group))
+                        size += used
+                        count += 1
+                        if count % 2048 == 0:
+                            progress(count)
+                    except (OSError, UnicodeError):
+                        skipped += 1
+            return size
+
+        fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            total = visit(fd, root, False)
+        finally:
+            os.close(fd)
+        db.execute('INSERT INTO items VALUES(?,?,?,?,?)', (root, '', 1, total, 0))
+        db.execute('INSERT INTO summary VALUES(?,?)', (int(time.time()), skipped))
+        db.executescript("""
+            CREATE INDEX children ON items(parent,size DESC);
+            CREATE INDEX largest ON items(folder,size DESC);
+            CREATE INDEX workspaces ON items(harness,folder,size DESC);
+        """)
+        db.commit()
+        progress(count)
+
+
+def storage_scan():
+    temporary = STORAGE_DB.with_suffix('.partial')
+    def progress(count):
+        if shutil.disk_usage(STORAGE_DB.parent).free < 128 * 1024**2:
+            raise ValueError('Недостаточно свободного места для индекса (резерв 128 MiB).')
+        with STORAGE_LOCK:
+            STORAGE_STATE['count'] = count
+    try:
+        progress(0)
+        temporary.unlink(missing_ok=True)
+        temporary.touch(mode=0o600, exist_ok=False)
+        mounts = {re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), line.split()[4])
+                  for line in Path('/proc/self/mountinfo').read_text().splitlines()}
+        storage_build(Path('/'), temporary, mounts | {str(STORAGE_DB), str(temporary)}, progress)
+        os.replace(temporary, STORAGE_DB)
+    except ValueError as exc:
+        with STORAGE_LOCK:
+            STORAGE_STATE['error'] = str(exc)
+    except (OSError, sqlite3.Error, RecursionError):
+        with STORAGE_LOCK:
+            STORAGE_STATE['error'] = 'Не удалось завершить анализ. Проверьте доступ и свободное место.'
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        finally:
+            with STORAGE_LOCK:
+                STORAGE_STATE['running'] = False
+
+
+def storage_action(data):
+    op = data.get('op', 'status')
+    with STORAGE_LOCK:
+        if op == 'scan' and not STORAGE_STATE['running']:
+            STORAGE_STATE.update(running=True, error='', count=0)
+            threading.Thread(target=storage_scan, daemon=True, name='storage-index').start()
+        state = dict(STORAGE_STATE)
+    if not STORAGE_DB.is_file():
+        return {**state, 'time': 0, 'rows': [], 'more': False}
+    mode = data.get('view', 'tree')
+    path = data.get('path', '/')
+    offset = data.get('offset', 0)
+    if type(offset) is not int or offset < 0 or not isinstance(path, str):
+        raise ValueError('Некорректная страница.')
+    queries = {'tree': ('parent=?', (path,)), 'files': ('folder=0', ()),
+               'folders': ('folder=1 AND parent!=?', ('',)),
+               'harness': ('harness=1 AND folder=1', ()), 'harness_files': ('harness=1 AND folder=0', ())}
+    if mode == 'workspaces':
+        queries[mode] = ("harness=1 AND folder=1 AND (parent LIKE '%/deepseek-harness' OR "
+                         "parent LIKE '%/.deepseek-harness' OR parent LIKE '%/.dsh' OR parent LIKE '%/workspaces')", ())
+    if mode not in queries:
+        raise ValueError('Неизвестный вид анализа.')
+    where, args = queries[mode]
+    with closing(sqlite3.connect(STORAGE_DB)) as db:
+        db.row_factory = sqlite3.Row
+        stamp, skipped = db.execute('SELECT * FROM summary').fetchone()
+        rows = list(db.execute('SELECT path,folder,size FROM items WHERE ' + where +
+                               ' ORDER BY size DESC,path LIMIT 51 OFFSET ?', (*args, offset)))
+    return {**state, 'time': stamp, 'skipped': skipped, 'rows': [dict(r) for r in rows[:50]], 'more': len(rows)>50}
+
+
+def storage_ai_summary():
+    if not STORAGE_DB.is_file():
+        raise ValueError('Сначала измерьте использование хранилища.')
+    with closing(sqlite3.connect(STORAGE_DB)) as db:
+        # Only fixed categories and sizes leave the Pi. Private file and workspace names stay local.
+        totals = dict(db.execute("SELECT path,size FROM items WHERE parent='/'"))
+        summary = {name: totals.get('/'+name, 0) for name in ('home','var','usr','opt','boot','root')}
+        summary['harness_files_bytes'], summary['largest_harness_file_bytes'] = db.execute(
+            'SELECT coalesce(sum(size),0),coalesce(max(size),0) FROM items WHERE harness=1 AND folder=0').fetchone()
+        summary['largest_file_bytes'] = db.execute('SELECT coalesce(max(size),0) FROM items WHERE folder=0').fetchone()[0]
+        summary['scan_time'], summary['skipped_entries'] = db.execute('SELECT * FROM summary').fetchone()
+        return summary
+
+POST.add('/api/platform/github')
+GITHUB_LOCK = threading.Lock()
+GITHUB_META = Path('/var/lib/pi-control-github')
+
+
+def github_action(data):
+    """Operate on panel-created worktrees as their ordinary Linux user."""
+    import base64
+    import pwd
+    import files6
+
+    repo = data.get('repository', '')
+    if not isinstance(repo, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}', repo):
+        raise ValueError('Укажите owner/repository.')
+    token = data.get('token', '')
+    if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_]{0,512}', token):
+        raise ValueError('Некорректный токен GitHub.')
+    op = data.get('op')
+    home = files6.ROOTS['home']
+    account = pwd.getpwuid(home.stat().st_uid)
+    if account.pw_uid == 0:
+        raise ValueError('Для GitHub нужен домашний каталог обычного пользователя.')
+    work = files6.resolve('home', 'GitHub/' + repo, must=False)
+    container = GITHUB_META / repo.replace('/', '+')
+    meta = container / 'git'
+    url = 'https://github.com/' + repo + '.git'
+    env = {'PATH':'/usr/bin:/bin', 'HOME':str(home), 'LC_ALL':'C', 'GIT_TERMINAL_PROMPT':'0',
+           'GIT_CONFIG_GLOBAL':'/dev/null', 'GIT_CONFIG_NOSYSTEM':'1', 'GIT_ALLOW_PROTOCOL':'https'}
+    if token:
+        header = base64.b64encode(('x-access-token:' + token).encode()).decode()
+        env.update(GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='http.'+url+'.extraHeader',
+                   GIT_CONFIG_VALUE_0='Authorization: Basic '+header)
+    identity = {'user':account.pw_uid, 'group':account.pw_gid, 'extra_groups':[]} if os.geteuid()==0 else {}
+    options = ['git', '--literal-pathspecs', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false',
+               '-c', 'credential.helper=', '-c', 'submodule.recurse=false', '-c', 'gc.auto=0']
+    def run(args):
+        try:
+            p = subprocess.run(args, env=env, cwd=home, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=120, **identity)
+        except subprocess.TimeoutExpired:
+            raise ValueError('GitHub не ответил за 120 секунд. Обновите состояние перед повтором.') from None
+        if p.returncode:
+            err = p.stderr.lower()
+            if b'non-fast-forward' in err or b'fetch first' in err or b'fast-forward' in err:
+                raise ValueError('Истории разошлись или удалённая ветка впереди. Проверьте ветки в терминале.')
+            if any(x in err for x in (b'403', b'authentication', b'username', b'not found')):
+                raise ValueError('Проверьте имя репозитория и права токена GitHub.')
+            raise ValueError('Git не завершил операцию. Проверьте сеть, доступ и состояние ветки.')
+        return p.stdout
+
+    if not GITHUB_LOCK.acquire(blocking=False):
+        raise ValueError('Другая операция GitHub ещё выполняется.')
+    try:
+        if op == 'clone':
+            if work.exists() or container.exists():
+                raise ValueError('Рабочая папка уже существует. Используйте «Состояние».')
+            GITHUB_META.mkdir(mode=0o711, parents=True, exist_ok=True)
+            container.mkdir(mode=0o700)
+            if os.geteuid() == 0:
+                os.chown(container, account.pw_uid, account.pw_gid)
+            try:
+                run(['mkdir','-p','--',str(work.parent)])
+                run(options+['clone','--single-branch','--no-tags','--separate-git-dir='+str(meta),url,str(work)])
+            except Exception:
+                shutil.rmtree(container, ignore_errors=True)
+                raise
+        if not (meta/'HEAD').is_file() or not work.is_dir():
+            raise ValueError('Сначала подключите репозиторий.')
+        git = options+['--git-dir='+str(meta),'--work-tree='+str(work),'-C',str(work)]
+        branch = run(git+['symbolic-ref','--short','HEAD']).decode().strip()
+        def changes():
+            return run(git+['status','--porcelain=v1','-z','--no-renames','--untracked-files=all'])
+        def preview(raw):
+            head = run(git+['for-each-ref','--format=%(objectname)','refs/heads/'+branch])
+            return hashlib.sha256(head + raw).hexdigest()
+        raw = changes()
+        if op == 'pull':
+            if raw:
+                raise ValueError('В папке есть изменения. Сохраните их перед Pull.')
+            run(git+['pull','--ff-only','--no-rebase',url,'refs/heads/'+branch])
+        elif op == 'push':
+            if data.get('preview') != preview(raw):
+                raise ValueError('Список изменений обновился. Проверьте его перед Push.')
+            if raw:
+                message = data.get('message')
+                if not isinstance(message,str) or not message.strip() or len(message)>240 or raw.count(b'\0')>200:
+                    raise ValueError('Введите сообщение коммита. За один раз можно подтвердить до 200 изменений.')
+                paths = [os.fsdecode(entry[3:]) for entry in raw.rstrip(b'\0').split(b'\0') if entry[1:2] != b' ']
+                if paths:
+                    run(git+['add','-A','--',*paths])
+                run(git+['-c','user.name=Pi Control','-c','user.email=pi-control@users.noreply.github.com',
+                         'commit','--no-gpg-sign','-m',message.strip()])
+            run(git+['push',url,'HEAD:refs/heads/'+branch])
+        elif op not in ('clone','status'):
+            raise ValueError('Неизвестная операция GitHub.')
+        raw = changes()
+        names = raw.decode('utf-8','replace').split('\0')[:-1]
+        return {'path': 'GitHub/'+repo, 'branch': branch, 'changes': names[:200], 'count':len(names),
+                'preview':preview(raw)}
+    finally:
+        GITHUB_LOCK.release()

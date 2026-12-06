@@ -114,7 +114,7 @@ def monitor(cpu, temperature, disk, vpn_unavailable):
         bucket = now - now % 300
         if cpu is not None:
             conn.execute('INSERT OR IGNORE INTO health_samples VALUES (?,?,?,?)', (bucket, cpu, temperature, disk))
-            conn.execute('DELETE FROM health_samples WHERE bucket < ?', (bucket - 86400 * 7,))
+            conn.execute('DELETE FROM health_samples WHERE bucket < ?', (bucket - 86400 * 90,))
         cfg = settings(conn)
         if cpu is not None:
             condition(conn, 'cpu', cpu >= cfg['cpu_percent'], cfg['cpu_minutes'] * 60,
@@ -130,10 +130,16 @@ def monitor(cpu, temperature, disk, vpn_unavailable):
 
 
 def health_history(hours):
-    if type(hours) is not int or hours not in (1, 24, 168):
+    if type(hours) is not int or hours not in (1, 24, 168, 720, 2160):
         raise ValueError('Выберите период истории.')
     end = int(time.time())
     start = end - hours * 3600
+    period = 300 if hours <= 168 else 3600 if hours <= 720 else 21600
     with closing(connect()) as conn:
-        return {'start': start, 'end': end, 'period': 300, 'samples': [dict(row) for row in conn.execute(
-            'SELECT bucket, cpu, temperature, disk FROM health_samples WHERE bucket >= ? ORDER BY bucket', (start,))]}
+        rows = conn.execute("""
+            SELECT bucket / ? * ? AS slot, avg(cpu) cpu, avg(temperature) temperature,
+                   avg(disk) disk, count(*) readings
+            FROM health_samples WHERE bucket >= ? GROUP BY slot ORDER BY slot
+        """, (period, period, start))
+        samples = [{**dict(row), 'bucket':max(start,row['slot'])} for row in rows]
+        return {'start': start, 'end': end, 'period': period, 'samples': samples}
