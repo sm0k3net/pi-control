@@ -301,7 +301,8 @@ def secret_catalog():
     except ImportError:
         return {'available':False,'entries':[],'nodes':[]}
     nodes = cluster5.get()
-    entries = service_secrets.listing()['entries']
+    entries = [{key: item.get(key) for key in ('id','title','username','scopes')}
+               for item in service_secrets.listing()['entries']]
     for entry in entries:
         entry['nodes'] = [node['name'] for node in nodes if node.get('entry')==entry['id']]
     return {'available':True,'entries':entries,

@@ -1,5 +1,5 @@
 'use strict';
-(() => {
+function initializeProduct() {
   const byId = id => document.getElementById(id);
   const node = (tag, className, value) => {
     const element = document.createElement(tag);
@@ -211,7 +211,11 @@
                 new Option(label('По группе', 'By group'), 'group'));
     const toolbar = node('div', 'product-vault-toolbar');
     search.before(toolbar);
-    toolbar.append(search, sort);
+    const groupFilter = node('select', 'product-vault-sort');
+    groupFilter.setAttribute('aria-label', label('Фильтр по группе', 'Filter by group'));
+    const allGroups = () => new Option(language === 'en' ? 'All groups' : 'Все группы', '');
+    groupFilter.add(allGroups());
+    toolbar.append(search, groupFilter, sort);
     toolbar.after(status);
     const newEntry = node('button', 'button secondary', label('Добавить запись', 'Add entry'));
     newEntry.type = 'button';
@@ -249,13 +253,17 @@
       groupSelect.replaceChildren(...groups.map(group => new Option(group.name, group.id)));
       if (groups.some(group => group.id === selection)) groupSelect.value = selection;
     }
-    let entryGroups = new Map();
+    let entryGroups = new Map(), listGroups = [];
     const callVault = vaultCall;
     vaultCall = async function(operation, payload = {}) {
       if (operation === 'save' && groupSelect.value) payload = {...payload, group_id:groupSelect.value};
       const result = await callVault(operation, payload);
       if (operation === 'list' && Array.isArray(result.groups)) {
         showGroups(result.groups);
+        const selected = groupFilter.value;
+        groupFilter.replaceChildren(allGroups(), ...result.groups.map(g => new Option(g.name,g.id)));
+        if (result.groups.some(g => g.id === selected)) groupFilter.value = selected;
+        listGroups = result.entries.map(entry => entry.group_id);
         entryGroups = new Map(result.entries.map(entry => [entry.id, entry.group_id]));
       }
       return result;
@@ -349,7 +357,8 @@
         ? Number(a.dataset.order) - Number(b.dataset.order)
         : field(a).localeCompare(field(b), language));
       rows.forEach((row,index) => {
-        row.hidden = !!query && !(row.dataset.search || row.textContent.toLowerCase()).includes(query);
+        row.hidden = (!!query && !(row.dataset.search || row.textContent.toLowerCase()).includes(query))
+          || (!!groupFilter.value && listGroups[Number(row.dataset.order)] !== groupFilter.value);
         if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
       });
       const count = rows.filter(row => !row.hidden).length;
@@ -363,10 +372,26 @@
       scheduled = requestAnimationFrame(() => { scheduled = 0; refreshVaultList(); });
     };
     search.addEventListener('input', queueRefresh);
-    sort.onchange = queueRefresh;
+    groupFilter.onchange = sort.onchange = queueRefresh;
+    const secretInput = byId('vault-secret'), showSecret = byId('vault-show');
+    let maskTimer;
+    function maskSecret() {
+      clearTimeout(maskTimer);
+      secretInput.type = 'password';
+      showSecret.checked = false;
+    }
+    showSecret.addEventListener('change', () => {
+      clearTimeout(maskTimer);
+      if (showSecret.checked) maskTimer = setTimeout(maskSecret, 15000);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) maskSecret(); });
+    new MutationObserver(() => { if (!vaultPage.classList.contains('active')) maskSecret(); })
+      .observe(vaultPage,{attributes:true,attributeFilter:['class']});
     new MutationObserver(queueRefresh).observe(list, {childList:true});
     new MutationObserver(() => {
       if (unlocked.classList.contains('hidden')) {
+        maskSecret();
+        listGroups = [];groupFilter.replaceChildren(allGroups());
         entryGroups.clear();
         list.replaceChildren();
         groupSelect.replaceChildren();
@@ -393,4 +418,9 @@
     for (const [ru,en] of Object.entries(catalog)) translations.set(ru,en);
     setLanguage(language);
   }).catch(() => {});
-})();
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initializeProduct, {once:true});
+} else {
+  initializeProduct();
+}
